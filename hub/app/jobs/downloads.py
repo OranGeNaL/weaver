@@ -153,7 +153,7 @@ async def update_item(item_id: int, **fields: Any) -> DownloadItem | None:
 # --- catalog meta ----------------------------------------------------------------------------
 
 
-def meta_from_catalog(t: CatalogTrack, album: CatalogAlbum | None = None) -> dict[str, Any]:
+def meta_from_catalog(t: CatalogTrack, album: CatalogAlbum[CatalogTrack] | None = None) -> dict[str, Any]:
     m: dict[str, Any] = {
         "track_ref": t.ref,
         "artists": t.artists or [t.artist],
@@ -785,7 +785,7 @@ def query_from_track(t: CatalogTrack) -> TrackQuery:
     )
 
 
-async def get_catalog_album(ref: str) -> CatalogAlbum:
+async def get_catalog_album(ref: str) -> CatalogAlbum[CatalogTrack]:
     src, id_ = split_ref(ref)
     if src == "dz" and svc.deezer:
         return await svc.deezer.get_album(id_)

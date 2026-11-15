@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import AlbumOut, ArtistPageOut
 from app.auth import current_user
-from app.catalog.models import ArtistPage, CatalogAlbum, split_ref
+from app.catalog.models import ArtistPage, CatalogAlbum, CatalogTrack, split_ref
 from app.db import get_session
 from app.library.owned import annotate_albums, annotate_tracks
 from app.models import User
@@ -39,7 +39,7 @@ async def get_artist_page(ref: str) -> ArtistPage:
     raise HTTPException(404, "Исполнитель не найден")
 
 
-async def get_album(ref: str) -> CatalogAlbum:
+async def get_album(ref: str) -> CatalogAlbum[CatalogTrack]:
     src, id_ = _split(ref)
     try:
         if src == "dz" and svc.deezer:

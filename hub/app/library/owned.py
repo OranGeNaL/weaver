@@ -161,7 +161,7 @@ def _album_key(artist: str, title: str) -> str:
 
 
 async def annotate_albums(
-    s: AsyncSession, albums: Iterable[CatalogAlbum], user_id: int | None = None
+    s: AsyncSession, albums: Iterable[CatalogAlbum[CatalogTrack]], user_id: int | None = None
 ) -> list[AlbumOut]:
     albums = list(albums)
     if not albums:

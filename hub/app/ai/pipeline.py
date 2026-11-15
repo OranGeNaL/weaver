@@ -136,7 +136,7 @@ async def tracks_for_intent(intent) -> list[CatalogTrack] | None:
     if intent.kind == "artist_top":
         return await svc.deezer.get_artist_top(artist.id, limit=10)
     page = await svc.deezer.get_artist_page(artist.id)
-    albums: list[CatalogAlbum] = []
+    albums: list[CatalogAlbum[CatalogTrack]] = []
     if intent.kind == "album" and intent.album:
         nq = normalize_title(intent.album).text
         albums = [a for a in page.albums if normalize_title(a.title).text == nq] or [

@@ -181,7 +181,7 @@ class FakeDeezer:
             cover_url=cover_url,
             preview_url="https://preview.test/old.mp3" if preview else None,
         )
-        self.album = CatalogAlbum(
+        self.album = CatalogAlbum[CatalogTrack](
             ref="dz:10",
             source="dz",
             id="10",

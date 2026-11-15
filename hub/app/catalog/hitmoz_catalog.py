@@ -39,7 +39,7 @@ def track_from_candidate(
     c: Candidate,
     *,
     artist_ref: str | None = None,
-    album: CatalogAlbum | None = None,
+    album: CatalogAlbum[CatalogTrack] | None = None,
     track_no: int | None = None,
 ) -> CatalogTrack:
     """hitmoz Candidate (track row) -> CatalogTrack; the downloader re-searches by artist/title."""
@@ -94,7 +94,7 @@ class HitmozCatalog:
         data = await cached(f"hm:search_artists:{q.lower()}", SEARCH_TTL_S, produce)
         return [CatalogArtist.model_validate(x) for x in data or []]
 
-    async def search_albums(self, q: str) -> list[CatalogAlbum]:
+    async def search_albums(self, q: str) -> list[CatalogAlbum[CatalogTrack]]:
         """Albums block of the site search («Альбомы»); the artist is not shown there."""
         q = " ".join(q.split())
         if not q:
@@ -103,7 +103,7 @@ class HitmozCatalog:
         async def produce() -> list[dict]:
             html, base = await self._search_html(q)
             return [
-                CatalogAlbum(
+                CatalogAlbum[CatalogTrack](
                     ref=make_ref("hm", d["id"]),
                     source="hm",
                     id=d["id"],
@@ -117,7 +117,7 @@ class HitmozCatalog:
             ]
 
         data = await cached(f"hm:search_albums:{q.lower()}", SEARCH_TTL_S, produce)
-        return [CatalogAlbum.model_validate(x) for x in data or []]
+        return [CatalogAlbum[CatalogTrack].model_validate(x) for x in data or []]
 
     async def _produce_artist(self, artist_id: str) -> dict:
         html, base = await self.provider.fetch_page(f"/artist/{artist_id}")
@@ -165,7 +165,7 @@ class HitmozCatalog:
         if not d["title"]:
             raise ProviderError(f"hitmoz: не удалось разобрать страницу альбома {album_id}")
         artist_ref = make_ref("hm", d["artist_id"]) if d["artist_id"] else None
-        album = CatalogAlbum(
+        album = CatalogAlbum[CatalogTrack](
             ref=make_ref("hm", album_id),
             source="hm",
             id=album_id,
@@ -184,8 +184,8 @@ class HitmozCatalog:
         ]
         return album.model_dump(mode="json")
 
-    async def get_album(self, album_id: str) -> CatalogAlbum:
+    async def get_album(self, album_id: str) -> CatalogAlbum[CatalogTrack]:
         """`/album/{id}`: «Название (Год)», artist, genre, cover and tracks in order."""
         album_id = str(album_id)
         data = await cached(f"hm:album:{album_id}", TTL_S, lambda: self._produce_album(album_id))
-        return CatalogAlbum.model_validate(data)
+        return CatalogAlbum[CatalogTrack].model_validate(data)

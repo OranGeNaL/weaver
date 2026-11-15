@@ -62,7 +62,7 @@ class CatalogTrack(BaseModel):
     rank: int | None = None  # Deezer popularity (mixes score with it)
 
 
-class CatalogAlbum(BaseModel):
+class CatalogAlbum[TTrack: CatalogTrack](BaseModel):
     ref: str
     source: Source
     id: str
@@ -78,16 +78,16 @@ class CatalogAlbum(BaseModel):
     explicit: bool | None = None
     upc: str | None = None
     genre: str | None = None
-    tracks: list[CatalogTrack] | None = None  # filled by get_album
+    tracks: list[TTrack] | None = None  # filled by get_album
 
 
 class ArtistPage(BaseModel):
     artist: CatalogArtist
     top_tracks: list[CatalogTrack] = []
-    albums: list[CatalogAlbum] = []  # all releases (albums, singles, EPs, compilations), newest first
+    albums: list[CatalogAlbum[CatalogTrack]] = []  # all releases (albums, singles, EPs, compilations), newest first
 
 
 class SearchResults(BaseModel):
     artists: list[CatalogArtist] = []
-    albums: list[CatalogAlbum] = []
+    albums: list[CatalogAlbum[CatalogTrack]] = []
     tracks: list[CatalogTrack] = []

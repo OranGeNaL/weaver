@@ -93,7 +93,7 @@ def map_artist(d: dict[str, Any]) -> CatalogArtist:
     )
 
 
-def map_album(d: dict[str, Any], artist: dict[str, Any] | None = None) -> CatalogAlbum:
+def map_album(d: dict[str, Any], artist: dict[str, Any] | None = None) -> CatalogAlbum[CatalogTrack]:
     """Map an album object; `artist` is used when the payload has no `artist` (artist/{id}/albums)."""
     art = d.get("artist") or artist or {}
     rd = _parse_date(d.get("release_date"))
@@ -131,7 +131,7 @@ def _artist_names(d: dict[str, Any]) -> tuple[str, list[str]]:
     return main or (names[0] if names else ""), names
 
 
-def map_track(d: dict[str, Any], album: CatalogAlbum | None = None) -> CatalogTrack:
+def map_track(d: dict[str, Any], album: CatalogAlbum[CatalogTrack] | None = None) -> CatalogTrack:
     """Map a track object; `album` supplies album fields for album/{id}/tracks items."""
     main, names = _artist_names(d)
     alb = d.get("album") or {}
@@ -162,9 +162,9 @@ def map_track(d: dict[str, Any], album: CatalogAlbum | None = None) -> CatalogTr
     )
 
 
-def dedupe_and_sort(albums: list[CatalogAlbum]) -> list[CatalogAlbum]:
+def dedupe_and_sort(albums: list[CatalogAlbum[CatalogTrack]]) -> list[CatalogAlbum[CatalogTrack]]:
     """Drop clean/explicit twins (same title + record_type + year, explicit wins); newest first."""
-    best: dict[tuple[str, str, int | None], CatalogAlbum] = {}
+    best: dict[tuple[str, str, int | None], CatalogAlbum[CatalogTrack]] = {}
     for a in albums:
         k = (_norm(a.title), a.record_type, a.year)
         cur = best.get(k)
@@ -263,7 +263,7 @@ class DeezerClient:
         async def artists() -> list[CatalogArtist]:
             return [map_artist(x) for x in await self._search_raw("artist", q, limit)]
 
-        async def albums() -> list[CatalogAlbum]:
+        async def albums() -> list[CatalogAlbum[CatalogTrack]]:
             return [map_album(x) for x in await self._search_raw("album", q, limit)]
 
         async def tracks() -> list[CatalogTrack]:
@@ -279,7 +279,7 @@ class DeezerClient:
 
         res = await asyncio.gather(
             run("artist", CatalogArtist, artists),
-            run("album", CatalogAlbum, albums),
+            run("album", CatalogAlbum[CatalogTrack], albums),
             run("track", CatalogTrack, tracks),
         )
         return SearchResults(artists=res[0], albums=res[1], tracks=res[2])
@@ -315,17 +315,20 @@ class DeezerClient:
             _key("dz:search_tracks", limit, artist, title), self.cfg.ttl_search_s, CatalogTrack, produce
         )
 
-    async def search_albums(self, artist: str, title: str, limit: int = 5) -> list[CatalogAlbum]:
+    async def search_albums(self, artist: str, title: str, limit: int = 5) -> list[CatalogAlbum[CatalogTrack]]:
         """Advanced `artist:"..." album:"..."` search with a plain-query fallback."""
 
-        async def produce() -> list[CatalogAlbum]:
+        async def produce() -> list[CatalogAlbum[CatalogTrack]]:
             items = await self._search_raw("album", f'artist:"{_quote(artist)}" album:"{_quote(title)}"', limit)
             if not items:
                 items = await self._search_raw("album", f"{artist} {title}", limit)
             return [map_album(x) for x in items]
 
         return await self._cached_list(
-            _key("dz:search_albums", limit, artist, title), self.cfg.ttl_search_s, CatalogAlbum, produce
+            _key("dz:search_albums", limit, artist, title),
+            self.cfg.ttl_search_s,
+            CatalogAlbum[CatalogTrack],
+            produce,
         )
 
     # --- artists ---------------------------------------------------------------------------------------------
@@ -373,15 +376,17 @@ class DeezerClient:
 
         return await self._cached_list(f"dz:chart_artists:{limit}", self.cfg.ttl_search_s, CatalogArtist, produce)
 
-    async def get_artist_albums(self, id_: str | int) -> list[CatalogAlbum]:
+    async def get_artist_albums(self, id_: str | int) -> list[CatalogAlbum[CatalogTrack]]:
         """All releases (every page), clean/explicit twins merged, newest first."""
 
-        async def produce() -> list[CatalogAlbum]:
+        async def produce() -> list[CatalogAlbum[CatalogTrack]]:
             artist, items = await asyncio.gather(self.get_artist(id_), self._get_all(f"artist/{id_}/albums"))
             art = {"id": artist.id, "name": artist.name}
             return dedupe_and_sort([map_album(x, art) for x in items])
 
-        return await self._cached_list(f"dz:artist_albums:{id_}", self.cfg.ttl_artist_s, CatalogAlbum, produce)
+        return await self._cached_list(
+            f"dz:artist_albums:{id_}", self.cfg.ttl_artist_s, CatalogAlbum[CatalogTrack], produce
+        )
 
     async def get_artist_page(self, id_: str | int) -> ArtistPage:
         artist, top, albums = await asyncio.gather(
@@ -391,17 +396,17 @@ class DeezerClient:
 
     # --- albums and tracks -----------------------------------------------------------------------------------
 
-    async def get_album(self, id_: str | int) -> CatalogAlbum:
+    async def get_album(self, id_: str | int) -> CatalogAlbum[CatalogTrack]:
         """Album with the full tracklist (positions, discs and ISRCs from album/{id}/tracks)."""
 
-        async def produce() -> CatalogAlbum:
+        async def produce() -> CatalogAlbum[CatalogTrack]:
             raw, items = await asyncio.gather(self._get(f"album/{id_}"), self._get_all(f"album/{id_}/tracks"))
             album = map_album(raw)
             tracks = [map_track(x, album) for x in items]
             tracks.sort(key=lambda t: (t.disc_no or 1, t.track_no or 0))
             return album.model_copy(update={"tracks": tracks, "nb_tracks": album.nb_tracks or len(tracks)})
 
-        return await self._cached_model(f"dz:album:{id_}", self.cfg.ttl_album_s, CatalogAlbum, produce)
+        return await self._cached_model(f"dz:album:{id_}", self.cfg.ttl_album_s, CatalogAlbum[CatalogTrack], produce)
 
     async def get_track(self, id_: str | int) -> CatalogTrack:
         async def produce() -> CatalogTrack:

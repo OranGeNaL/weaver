@@ -399,10 +399,10 @@ class TrackOut(CatalogTrack):
     star_pending: bool = False  # the user ♥ it and a download that stars it is under way: show it liked
 
 
-class AlbumOut(CatalogAlbum):
+class AlbumOut(CatalogAlbum[TrackOut]):
     owned_status: OwnedStatus = "none"
     owned_count: int = 0
-    tracks: list[TrackOut] | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    tracks: list[TrackOut] | None = None
 
 
 class ArtistPageOut(BaseModel):
