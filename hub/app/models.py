@@ -611,7 +611,11 @@ class FavoriteSubject(Base):
     """Verified aliases and metadata, never the user's favorite state."""
 
     __tablename__ = "favorite_subjects"
-    __table_args__ = (UniqueConstraint("target_type", "canonical_key", name="uq_favorite_subject_key"),)
+    __table_args__ = (
+        UniqueConstraint("target_type", "canonical_key", name="uq_favorite_subject_key"),
+        # app.favorites.TargetType: the DB -> Literal cast (`cast(TargetType, state.target_type)`) promises this set
+        CheckConstraint("target_type IN ('track','album','artist')", name="ck_favorite_subjects_target_type"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     target_type: Mapped[str] = mapped_column(String(16))
