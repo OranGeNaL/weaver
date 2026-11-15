@@ -17,15 +17,25 @@ from typing import Any, get_args
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import CheckConstraint, func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import db
+from app import db, models
 from app.api.schemas import CollectionKind, ImportMethod, ImportMode, ImportSource, MixMode
+from app.favorites import TargetType
 from app.imports.sources.base import CollectionKind as SourcesCollectionKind
 from app.library.tagger import ReleaseType
-from app.models import Album, Import, ImportCollection, Mix, MixSettings, User, WaveSession
+from app.models import (
+    Album,
+    FavoriteSubject,
+    Import,
+    ImportCollection,
+    Mix,
+    MixSettings,
+    User,
+    WaveSession,
+)
 
 # a value of no set below: the tests that write it expect Postgres to refuse the row
 _FOREIGN = "other"
@@ -113,9 +123,110 @@ _CASES: tuple[EnumColumn, ...] = (
         MixMode,
         lambda p, v: WaveSession(id=uuid4().hex, user_id=p.user_id, mode=v),
     ),
+    EnumColumn(
+        FavoriteSubject,
+        "favorite_subjects",
+        "target_type",
+        TargetType,
+        lambda p, v: FavoriteSubject(target_type=v, canonical_key=f"key-{uuid4().hex}", aliases=[], data={}),
+    ),
 )
 
 _IDS = [case.name for case in _CASES]
+
+_CHECK_PREFIX = re.compile(r"^\s*check\s*", re.IGNORECASE)
+_TYPE_CAST = re.compile(r"::\s*[a-z]+(?:\s+[a-z]+)*(?:\[\])?", re.IGNORECASE)
+_PAREN_IDENT = re.compile(r"\(\s*([a-z_][a-z0-9_]*)\s*\)", re.IGNORECASE)
+_MEMBERSHIP_IN = re.compile(r"^([a-z_][a-z0-9_]*)\s+in\s*\((.*)\)$", re.IGNORECASE | re.DOTALL)
+_MEMBERSHIP_ANY = re.compile(
+    r"^([a-z_][a-z0-9_]*)\s*=\s*any\s*\(\s*\(*\s*array\s*\[(.*?)\]\s*\)*\s*\)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_STRING_LITERAL = re.compile(r"'([^']*)'")
+
+
+def _strip_outer_parens(expression: str) -> str:
+    """Drop the parens that wrap the whole expression; Postgres and SQLAlchemy parenthesise differently."""
+    expression = expression.strip()
+    while expression.startswith("(") and expression.endswith(")"):
+        depth = 0
+        closes_at_end = False
+        for index, char in enumerate(expression):
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    closes_at_end = index == len(expression) - 1
+                    break
+        if not closes_at_end:
+            break
+        expression = expression[1:-1].strip()
+    return expression
+
+
+def _normalize_check_expression(sqltext: str) -> str:
+    """A canonical form both sides agree on: names stay exact, the expression text does not.
+
+    `str(CheckConstraint.sqltext)` is `col IN ('a','b')`; `pg_get_constraintdef` holds
+    `(((col)::text = ANY (ARRAY['a'::character varying, ...])))`. Set membership is normalised to a sorted
+    `col in (...)`; everything else to `_strip_outer_parens` + lower case + collapsed spaces with casts removed.
+    """
+    expression = _TYPE_CAST.sub("", _CHECK_PREFIX.sub("", sqltext.strip()))
+    expression = _strip_outer_parens(expression)
+    expression = _PAREN_IDENT.sub(r"\1", expression)
+    expression = " ".join(expression.lower().split())
+    for pattern in (_MEMBERSHIP_IN, _MEMBERSHIP_ANY):
+        match = pattern.match(expression)
+        if match:
+            column = match.group(1).lower()
+            values = ",".join(repr(value) for value in sorted(_STRING_LITERAL.findall(match.group(2))))
+            return f"{column} in ({values})"
+    return expression
+
+
+def _model_checks() -> dict[str, tuple[str, str]]:
+    """`ck_*` CheckConstraints of `models.metadata`: name -> (table, expression)."""
+    checks: dict[str, tuple[str, str]] = {}
+    for table in models.Base.metadata.sorted_tables:
+        for constraint in table.constraints:
+            if isinstance(constraint, CheckConstraint) and isinstance(constraint.name, str):
+                if constraint.name.startswith("ck_"):
+                    checks[constraint.name] = (table.name, str(constraint.sqltext))
+    return checks
+
+
+async def test_model_check_constraints_match_the_migrations(db_url):
+    """Every `ck_*` of `models.__table_args__` exists in the migrated schema with the same expression, and back.
+
+    `alembic check` does not compare CHECK constraints (and is red for unrelated index drift), so this test is the
+    guard against a model gaining a constraint that no migration creates — or a migration dropping one the model keeps.
+    """
+    db.init_engine(db_url)
+    try:
+        async with db.session_scope() as s:
+            rows = (
+                await s.execute(
+                    select(text("conname"), text("pg_get_constraintdef(oid)"))
+                    .select_from(text("pg_constraint"))
+                    .where(text("contype = 'c'"))
+                )
+            ).all()
+    finally:
+        await db.dispose()
+
+    in_db = {name: definition for name, definition in rows if name.startswith("ck_")}
+    in_models = _model_checks()
+    assert set(in_models) == set(in_db), (
+        f"CHECK constraints differ between models and the migrated schema: "
+        f"only in models={sorted(set(in_models) - set(in_db))}, only in DB={sorted(set(in_db) - set(in_models))}"
+    )
+    mismatched = [
+        f"{table}.{name}: model {expression!r} != DB {in_db[name]!r}"
+        for name, (table, expression) in sorted(in_models.items())
+        if _normalize_check_expression(expression) != _normalize_check_expression(in_db[name])
+    ]
+    assert not mismatched, "CHECK expressions differ between models and the migrated schema:\n" + "\n".join(mismatched)
 
 
 async def _parents(s: AsyncSession) -> _Parents:
