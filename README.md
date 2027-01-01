@@ -1,12 +1,12 @@
-# HomeMusic
+# Weaver
 
 Личный музыкальный сервис на домашнем ПК: **Хаб** (FastAPI + PWA) — каталог, стриминг, поиск, скачивание,
 загрузка своих файлов, ♥, плейлисты, история прослушиваний и ИИ-ассистент, плюс отдельный сервис `embedder`
 для звуковых векторов рекомендаций. Внешнего медиасервера в системе нет: Хаб — единственный источник истины.
 API Хаба — [hub/API.md](hub/API.md), архитектурная карта — [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Скачать Android-приложение:** [HomeMusic.apk](https://github.com/justman-1/HomeMusic-public/releases/latest/download/HomeMusic.apk)
-(все версии — [Releases](https://github.com/justman-1/HomeMusic-public/releases)). Приложению нужен свой сервер HomeMusic:
+**Скачать Android-приложение:** [Weaver.apk](https://github.com/justman-1/Weaver-public/releases/latest/download/Weaver.apk)
+(все версии — [Releases](https://github.com/justman-1/Weaver-public/releases)). Приложению нужен свой сервер Weaver:
 вход только по приглашению его владельца.
 
 ```
@@ -79,18 +79,18 @@ TLS, DNS и маршрутизация — на стороне выбранно�
    - **Хаб**: открыть адрес Хаба в Chrome → меню → «Установить приложение». После этого Хаб есть
      в меню «Поделиться» Android: скриншот → ассистент, аудиофайл → загрузка в библиотеку.
 
-## Android-приложение HomeMusic (форк Tempus)
+## Android-приложение Weaver (форк Tempus)
 
-Исходники — `android/` (отдельный git-репозиторий, ветка `homemusic`; в этот репозиторий не входит). Это Tempus с вкладкой
+Исходники — `android/` (отдельный git-репозиторий, ветка `weaver`; в этот репозиторий не входит). Это Tempus с вкладкой
 «Хаб» (Каталог, Загрузки, Ассистент, Мои файлы), «Поделиться» → Хаб, уведомлениями ассистента и обновлениями из Хаба.
 Статусы загрузок на сервер видны в разделе «Загрузки». Android показывает прогресс по трекам и итог при ручном
 скачивании на телефон. Во время автосинхронизации на телефон служба Android может показать общий статус синхронизации.
-Ставится рядом с оригинальным Tempus (`app.homemusic`).
+Ставится рядом с оригинальным Tempus (`app.weaver`).
 
 - **Установить на телефон:** открыть `<hub-url>/app/latest.apk` в браузере телефона, разрешить установку.
   Вход: сервер (адрес Хаба, выданный NetBird или локальной сетью) → имя и пароль, или «Регистрация по коду»
   (приглашение), или Google (см. «Аккаунты» ниже).
-- **Выпустить обновление:** из корня проекта на чистых `master` и Android `homemusic` выполнить одну команду:
+- **Выпустить обновление:** из корня проекта на чистых `master` и Android `weaver` выполнить одну команду:
   ```powershell
   pwsh -File .\scripts\release-android.ps1 -Notes 'Что нового по-русски'
   ```
@@ -102,10 +102,10 @@ TLS, DNS и маршрутизация — на стороне выбранно�
   скачивает их через Хаб, ещё раз восстанавливает APK из принятых байтов и только потом атомарно заменяет `latest.json`.
   Хаб должен быть уже выкачан с маршрутом `/app/artifacts` (иначе команда остановится до переключения). Для minor/major
   версии допускается `-VersionName '1.15.0'`.
-  - **Тесты.** `testHomemusicDebugUnitTest` не нужно гонять дважды. Перед слиянием вместо голого запуска Gradle выполняют
+  - **Тесты.** `testWeaverDebugUnitTest` не нужно гонять дважды. Перед слиянием вместо голого запуска Gradle выполняют
     предсборку (см. «Время»): она гоняет те же тесты. Полный прогон на чистом дереве записывает отметку для
-    коммита (`recordHomeMusicTestsPassed` в `app/build.gradle`, файл `homemusic-tests-passed/<коммит>` в общем git-каталоге
-    `android/.git`, он общий для всех worktree). Это прогон из правил проекта (после rebase): fast-forward в `homemusic`
+    коммита (`recordWeaverTestsPassed` в `app/build.gradle`, файл `weaver-tests-passed/<коммит>` в общем git-каталоге
+    `android/.git`, он общий для всех worktree). Это прогон из правил проекта (после rebase): fast-forward в `weaver`
     сохраняет коммит, поэтому отметка доходит до выпуска. Команда пропускает тесты, только если отметка есть для точного
     `HEAD` и дерево чистое; иначе (другой коммит, грязное дерево, прогон с `--tests`, красные тесты) запускает их сама.
   - **Время.** В конце команда печатает таблицу времени по этапам. Патчи и их проверка (в том числе повторное восстановление
@@ -120,7 +120,7 @@ TLS, DNS и маршрутизация — на стороне выбранно�
     pwsh -File .\scripts\release-android.ps1 -Prebuild -AndroidPath '<Android worktree>'
     ```
     Она берёт из живого `B:\Music\.apk` (только чтение, ничего не пишет и не блокирует) ту же следующую версию, что получит выпуск,
-    гоняет `testHomemusicDebugUnitTest assembleHomemusicRelease` с этой версией и печатает версию и таблицу времени. После
+    гоняет `testWeaverDebugUnitTest assembleWeaverRelease` с этой версией и печатает версию и таблицу времени. После
     `merge --ff-only` дерево не меняется, поэтому настоящий выпуск берёт Kotlin, javac, R8, lint и упаковку из кеша, а APK
     получается побайтно тем же. Если между предсборкой и выпуском вышла другая версия или изменился коммит, кеш промахивается:
     выпуск идёт обычным путём (дольше, но верно) и пишет подсказку, когда Gradle-этап занял больше минуты.
@@ -133,10 +133,10 @@ TLS, DNS и маршрутизация — на стороне выбранно�
     Сравнить размеры отслеживаемых файлов основной папки и worktree; такие файлы пересоздать из `HEAD`
     (удалить и `git checkout -- <файл>`). Так нашлись и исправлены `nav_graph.xml`, `nav_drawer.xml`, `NavigationHelper.java`.
   - **Повтор.** Исходники уже опубликованы — команда только сверяет файлы с `latest.json` и ничего не меняет. После сбоя
-    `latest.json` остаётся прежним (клиенты ничего не заметили); повтор убирает непубликованный `HomeMusic-*.apk` сбойного
+    `latest.json` остаётся прежним (клиенты ничего не заметили); повтор убирает непубликованный `Weaver-*.apk` сбойного
     запуска, берёт тот же `versionCode` и достраивает выпуск. Второй параллельный запуск останавливается на блокировке.
     Файлы в `artifacts\`, не нужные текущему релизу, удаляются через 7 дней.
-  - Нужны Android SDK и JDK по путям из `android/CLAUDE.md`, ключ `android/keystore/homemusic-release.jks` и
+  - Нужны Android SDK и JDK по путям из `android/CLAUDE.md`, ключ `android/keystore/weaver-release.jks` и
     `android/keystore.properties` (вне git). Сохраните копию ключа: без него установить обновление поверх приложения нельзя.
   - **Что получает телефон.** Старые клиенты и первая установка — полный APK (`/app/latest.apk`). Новые выбирают самый
     маленький проверенный патч для точного хеша установленного APK, без подходящего — полный; системная установка остаётся.
@@ -228,16 +228,16 @@ Postgres (overrides важнее `config.yaml` и значений по умол
 не подтверждает; потом можно входить и по имени, и по почте. Письма уходят через SMTP любого ящика — бесплатно
 через Gmail (до ~500 писем в сутки):
 
-1. Завести для сервера отдельный ящик Gmail (например, `homemusic.noreply@gmail.com`) и включить в нём
+1. Завести для сервера отдельный ящик Gmail (например, `weaver.noreply@gmail.com`) и включить в нём
    двухэтапную проверку: <https://myaccount.google.com/security>.
-2. <https://myaccount.google.com/apppasswords> → имя `HomeMusic` → «Создать» → скопировать пароль из 16 букв.
+2. <https://myaccount.google.com/apppasswords> → имя `Weaver` → «Создать» → скопировать пароль из 16 букв.
 3. В `.env`: `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER=<ящик>`, `SMTP_PASSWORD=<пароль из шага 2>`,
    затем `docker compose up -d hub`.
 
 Подойдёт и другой ящик (Яндекс: `smtp.yandex.ru`, порт 465, пароль приложения) или бесплатный тариф Brevo
 (`smtp-relay.brevo.com`, 587, 300 писем в сутки). Защита: на один адрес — не чаще письма в минуту и 5 в час,
 5 неверных кодов гасят письмо, всего за сутки — не больше `EMAIL_DAILY_LIMIT` (450, чтобы не упереться в лимит Gmail).
-Если писем нет — `docker logs homemusic_hub | Select-String letter` покажет ответ почтового сервера.
+Если писем нет — `docker logs weaver_hub | Select-String letter` покажет ответ почтового сервера.
 
 ### Вход через Google (по желанию, разовая настройка ~15 минут)
 
@@ -245,14 +245,14 @@ Postgres (overrides важнее `config.yaml` и значений по умол
 возвращается на `/api/auth/oidc/google/callback`, Hub проверяет id_token (RS256, `iss`, `aud`, `nonce`) и
 связывает пару `iss` + `sub` с локальной учётной записью.
 
-1. <https://console.cloud.google.com> → создать проект `HomeMusic`.
-2. «Google Auth Platform» (APIs & Services → OAuth consent screen) → «Get started»: имя `HomeMusic`, ваша почта,
+1. <https://console.cloud.google.com> → создать проект `Weaver`.
+2. «Google Auth Platform» (APIs & Services → OAuth consent screen) → «Get started»: имя `Weaver`, ваша почта,
    Audience — **External**. Затем «Audience» → «Publish app» (для входа с почтой и именем проверка Google не нужна;
    иначе войти смогут только адреса из списка «Test users»).
-3. «Clients» → «Create client» → **Web application**, имя `HomeMusic Hub`; в «Authorized redirect URIs» добавить
+3. «Clients» → «Create client» → **Web application**, имя `Weaver Hub`; в «Authorized redirect URIs» добавить
    `https://<адрес Hub>/api/auth/oidc/google/callback` (для локальной проверки — `http://localhost:8080/api/auth/oidc/google/callback`)
    → скопировать Client ID и Client secret.
-4. «Clients» → «Create client» → **Android**: package name `app.homemusic`,
+4. «Clients» → «Create client» → **Android**: package name `app.weaver`,
    SHA-1 `28:F1:56:76:47:1B:30:9F:69:AB:86:BF:13:87:28:29:61:2A:BC:E3` (отпечаток ключа подписи релизов;
    проверить: `apksigner verify --print-certs <apk>`). Этот клиент ничего не выдаёт — по нему Google узнаёт приложение.
 5. В `.env`: `GOOGLE_CLIENT_ID=<Client ID из шага 3>` и `GOOGLE_CLIENT_SECRET=<Client secret>`, затем
@@ -272,7 +272,7 @@ oidc:
   providers:
     keycloak:
       issuer: https://sso.example.net/realms/home
-      client_id: homemusic
+      client_id: weaver
       client_secret_enc: "<Fernet-строка>"   # или client_secret: "<секрет>" открытым текстом
       scopes: [openid, email, profile]
       title: Keycloak
@@ -332,12 +332,12 @@ Hub не является OIDC Provider: `/authorize`, `/token` и JWKS для �
 Файл тяжелее 192 кбит/с (mp3 320, flac) Хаб перекодирует ffmpeg в Ogg Opus 160 кбит/с (~вдвое меньше, на слух почти то же),
 файл легче отдаёт как есть. Копии лежат в `DATA_DIR/cache/listen-light` (на диске контейнера, до 2,5 ГБ, лишние стираются
 по давности использования — можно очистить папку руками, копии сделаются заново), делаются заранее — для песен «Микса дня» и
-треков «Моей волны» — и по первому запросу. Пока копии нет, поток идёт оригиналом (ответ помечен `X-HomeMusic-Variant`).
+треков «Моей волны» — и по первому запросу. Пока копии нет, поток идёт оригиналом (ответ помечен `X-Weaver-Variant`).
 Перекодирование идёт в фоне, с низким приоритетом, не больше трёх ffmpeg сразу. Подробности — `hub/API.md`, `PROGRESS.md`.
 
 ## Экономия мобильного трафика в приложении
 
-Настройки → «HomeMusic» → «Экономия мобильного трафика» (по умолчанию включена). «Экономить» значит: настройка включена И
+Настройки → «Weaver» → «Экономия мобильного трафика» (по умолчанию включена). «Экономить» значит: настройка включена И
 активная сеть лимитная по меткам Android (`isActiveNetworkMetered`, не по транспорту: Wi-Fi-точка другого телефона — лимитная, мобильный
 безлимит — нет). В приложении это `HomeTraffic.economy()`; её же спрашивает «лёгкий звук» выше. Что меняется в такой сети:
 
@@ -429,7 +429,7 @@ PO-токены не гарантируют обход проверки вход
    и SoundCloud не используются. Не экспортировать все cookies обычного браузера через
    `--cookies-from-browser`. Для отключения убрать переменную из `.env` и снова выполнить команду шага 3.
 
-Cookies не гарантируют снятие ограничений YouTube. Вход в Google в приложении HomeMusic авторизует пользователя
+Cookies не гарантируют снятие ограничений YouTube. Вход в Google в приложении Weaver авторизует пользователя
 Хаба и не передаёт YouTube-сессию серверному загрузчику.
 
 ### Исходящий прокси
@@ -455,8 +455,8 @@ docker compose ps             # состояние сервисов
 
 ```
 docker compose ps
-docker logs --tail 50 homemusic_hub          # JSON-логи Хаба
-docker logs --tail 50 homemusic_embedder
+docker logs --tail 50 weaver_hub          # JSON-логи Хаба
+docker logs --tail 50 weaver_embedder
 curl http://localhost:8080/healthz
 ```
 
@@ -464,7 +464,7 @@ curl http://localhost:8080/healthz
 - Удалённое из Хаба помечается `tracks.deleted_at` и восстанавливается в течение `library.trash_days` (30 дней);
   после срока строка удаляется, а блоб из S3 освобождает ежедневный GC, если на него больше нет ссылок.
 - Байты библиотеки живут в бакете S3, а не в `/srv/music/library`; на диске — только staging и hot-cache.
-- Публичный идентификатор трека — `uid`: теги `HOMEMUSIC_TRACK_ID` / `HOMEMUSIC_ALBUM_ID` пишет только
+- Публичный идентификатор трека — `uid`: теги `WEAVER_TRACK_ID` / `WEAVER_ALBUM_ID` пишет только
   экспорт/материализация, а не импорт или правка метаданных. `uid` присваивается при импорте и не меняется.
 - Источники и лимиты — `config.yaml` (порядок источников для русской и остальной музыки — для русской по умолчанию
   hitmoz → hitmos.fm → SoundCloud → перезаливы YouTube → YouTube Music; `sources.uploaded_before` — файлы SoundCloud,
@@ -482,7 +482,7 @@ curl http://localhost:8080/healthz
 
 ## Сервис `embedder` (звуковые векторы для миксов)
 
-Нейросеть MuQ-MuLan-large (`embedder/`, контейнер `homemusic_embedder`) превращает фрагмент песни (30 с из середины
+Нейросеть MuQ-MuLan-large (`embedder/`, контейнер `weaver_embedder`) превращает фрагмент песни (30 с из середины
 файла библиотеки или превью Deezer) и текст в векторы одного пространства. Сами векторы теперь хранит Hub в Postgres
 (pgvector: `embedding_spaces`, `embedding_revisions`, `embeddings`, `embedding_failures`; пространство
 `(model, geometry_version)`, запись в pending-ревизию и атомарная публикация `snapshot_digest`/активной ревизии одной
@@ -504,7 +504,7 @@ curl http://localhost:8080/healthz
   без имени). Порт наружу не открыт: Хаб ходит в `http://embedder:8090`
   (`EMBEDDER_URL` в `.env`; `EMBEDDER_TOKEN` — по желанию, тот же в обоих сервисах).
 - **Первая загрузка весов:** при первом запросе (`POST /v2/compute` или `POST /text`) сервис скачивает с Hugging Face ~2,5 ГБ в том
-  `homemusic_embedder-models` — это несколько минут; дальше модель грузится из тома прямо на видеокарту за ~12 с
+  `weaver_embedder-models` — это несколько минут; дальше модель грузится из тома прямо на видеокарту за ~12 с
   (пик RAM контейнера ~3,4 ГБ, лимит `mem_limit: 4g`). Без работы 5 минут модель выгружается из памяти
   (`EMBEDDER_IDLE_UNLOAD_S`) — видеокарта общая. Веса подмоделей (`models--OpenMuQ--MuQ-large-msd-iter`,
   `models--xlm-roberta-base`, ~2,4 ГБ) сервису больше не нужны — из них берутся только конфиги и токенизатор.
@@ -516,14 +516,14 @@ curl http://localhost:8080/healthz
   карту: в `/healthz` — `state: error` с `GpuBusy`, модель ждёт карту, попытка раз в минуту; Хаб тем временем строит миксы и
   волну без звука. Принудительно — `EMBEDDER_DEVICE=cuda|cpu`; на CPU модели нужно ~7 ГБ RAM (≈ 5 с на песню) —
   сначала поднять `mem_limit`/`memswap_limit` в `docker-compose.yml`.
-- **Состояние:** `docker exec homemusic_embedder python -c "import urllib.request as u; print(u.urlopen('http://localhost:8090/healthz').read().decode())"` — модель, где она (`device`),
+- **Состояние:** `docker exec weaver_embedder python -c "import urllib.request as u; print(u.urlopen('http://localhost:8090/healthz').read().decode())"` — модель, где она (`device`),
   состояние загрузки, ошибка и скорость последней пачки. Замер на файлах библиотеки:
   `docker compose run --rm embedder python -m app.bench --songs 64`.
 - Тесты — в образе сервиса (модель в них — фейк):
   ```
-  docker run --rm -v "$PWD/embedder:/src" -w /src homemusic-embedder:local bash -c "uv sync -q --frozen --extra gpu && uv run --no-sync pytest -q -p no:cacheprovider -n 6"
+  docker run --rm -v "$PWD/embedder:/src" -w /src weaver-embedder:local bash -c "uv sync -q --frozen --extra gpu && uv run --no-sync pytest -q -p no:cacheprovider -n 6"
   ```
-  С настоящей моделью (медленно): добавить `--gpus all -v homemusic_embedder-models:/models -e EMBEDDER_REAL_MODEL_TESTS=1`
+  С настоящей моделью (медленно): добавить `--gpus all -v weaver_embedder-models:/models -e EMBEDDER_REAL_MODEL_TESTS=1`
   и `-m gpu` к pytest.
 
 ## Разработка
@@ -558,5 +558,5 @@ npm run dev                         # PWA на :5173 с прокси на :8080
 Тесты, которым нужен ffmpeg (теги, проверка файлов, полный сценарий), — в образе Хаба (`docker compose build hub`, затем `docker image prune -f`), из shell:
 
 ```bash
-docker run --rm -v homemusic-test-venv:/tmp/venv -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy -e PYTHONDONTWRITEBYTECODE= -v "$PWD/hub:/src" -w /src homemusic-hub:local bash -c "uv sync -q --frozen && uv run --no-sync pytest -q -p no:cacheprovider -n 6"
+docker run --rm -v weaver-test-venv:/tmp/venv -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e UV_LINK_MODE=copy -e PYTHONDONTWRITEBYTECODE= -v "$PWD/hub:/src" -w /src weaver-hub:local bash -c "uv sync -q --frozen && uv run --no-sync pytest -q -p no:cacheprovider -n 6"
 ```

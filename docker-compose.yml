@@ -1,4 +1,4 @@
-# HomeMusic: Hub (каталог, поиск, загрузки, загрузки файлов, AI) + embedder.
+# Weaver: Hub (каталог, поиск, загрузки, загрузки файлов, AI) + embedder.
 # Linux host: Docker Engine with the Compose plugin and the NVIDIA Container
 # Toolkit for the embedder.
 # External access is handled outside this stack (NetBird or another VPN/mesh).
@@ -6,7 +6,7 @@
 # Stop: docker compose down
 # Settings come from .env (copy .env.example). MUSIC_ROOT is an absolute path
 # on the Linux host.
-name: homemusic
+name: weaver
 
 x-logging: &logging
   driver: local
@@ -23,7 +23,7 @@ services:
   # S3_ENDPOINT/S3_* in .env at it and dropping this service.
   rustfs:
     image: rustfs/rustfs:1.0.0-alpha.80
-    container_name: homemusic_rustfs
+    container_name: weaver_rustfs
     restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-hub}
@@ -47,7 +47,7 @@ services:
     # pgvector/pgvector:pg17 is the same Postgres 17 with the `vector` extension files (the stock postgres:17
     # image has none). Existing postgres-data volumes stay compatible: the extension is created by migration.
     image: pgvector/pgvector:pg17
-    container_name: homemusic_postgres
+    container_name: weaver_postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hub}
@@ -73,11 +73,11 @@ services:
     build:
       context: .
       dockerfile: hub/Dockerfile
-    image: homemusic-hub:local
+    image: weaver-hub:local
     # build the local image before starting
     # (equivalent to `docker compose up --build`)
     pull_policy: build
-    container_name: homemusic_hub
+    container_name: weaver_hub
     restart: unless-stopped
     depends_on:
       youtube-pot:
@@ -104,7 +104,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-production}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-s3}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
-      S3_BUCKET: ${S3_BUCKET:-homemusic}
+      S3_BUCKET: ${S3_BUCKET:-weaver}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-hub}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
@@ -128,7 +128,7 @@ services:
   # Keep the image version in sync with bgutil-ytdlp-pot-provider in hub/pyproject.toml.
   youtube-pot:
     image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
-    container_name: homemusic_youtube_pot
+    container_name: weaver_youtube_pot
     restart: unless-stopped
     init: true
     # host services (an outbound proxy) are reachable as
@@ -171,11 +171,11 @@ services:
   # reaches it (no published port): the Hub calls http://embedder:8090 (EMBEDDER_URL).
   embedder:
     build: ./embedder
-    image: homemusic-embedder:local
+    image: weaver-embedder:local
     # build the local image before starting
     # (equivalent to `docker compose up --build`)
     pull_policy: build
-    container_name: homemusic_embedder
+    container_name: weaver_embedder
     restart: unless-stopped
     expose:
       - "8090"

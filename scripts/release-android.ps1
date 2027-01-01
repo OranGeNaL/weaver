@@ -57,7 +57,7 @@ $sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { 'B:\AndroidEm
 $tools = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 $aapt = Join-Path $tools.FullName 'aapt.exe'
 $apksigner = Join-Path $tools.FullName 'apksigner.bat'
-$legacyName = '^HomeMusic-(\d+\.\d+\.\d+)-(\d+)\.apk$'
+$legacyName = '^Weaver-(\d+\.\d+\.\d+)-(\d+)\.apk$'
 $maxApk = 128MB          # client limits (UpdateDelta.kt)
 $maxDeltaApk = 32MB
 $maxPatch = 16MB
@@ -112,7 +112,7 @@ function Test-Roundtrip([string]$Java, [string]$Classpath, [string]$Temp, [strin
 function Hash([string]$Path) { Measure-Stage 'sha256' { Sha $Path } }
 function Check-Source {
     if (-not $staging) {
-        if ((Git-Value $root @('branch','--show-current')) -ne 'master' -or (Git-Value $AndroidPath @('branch','--show-current')) -ne 'homemusic') { throw 'Production release requires master and homemusic branches.' }
+        if ((Git-Value $root @('branch','--show-current')) -ne 'master' -or (Git-Value $AndroidPath @('branch','--show-current')) -ne 'weaver') { throw 'Production release requires master and weaver branches.' }
         $rootChanges = @(git -C $root status --porcelain --untracked-files=normal | Where-Object { $_ -ne '?? .codex-attachments/' })
         if ($LASTEXITCODE -ne 0 -or $rootChanges.Count -gt 0 -or (Git-Value $AndroidPath @('status','--porcelain','--untracked-files=normal'))) { throw 'Sources must be clean, including untracked files.' }
     }
@@ -139,7 +139,7 @@ function Test-TestsRecorded {
     if ((Source-Id) -ne $head) { return $false }   # dirty tree: never
     $common = Git-Value $AndroidPath @('rev-parse','--git-common-dir')
     if (-not [IO.Path]::IsPathRooted($common)) { $common = Join-Path $AndroidPath $common }
-    return (Test-Path -LiteralPath (Join-Path (Join-Path $common 'homemusic-tests-passed') $head) -PathType Leaf)
+    return (Test-Path -LiteralPath (Join-Path (Join-Path $common 'weaver-tests-passed') $head) -PathType Leaf)
 }
 function Info([string]$Path) {
     Measure-Stage 'apk-info (copy+aapt+apksigner)' { Info-Raw $Path }
@@ -204,7 +204,7 @@ function Resolve-ReleaseApk([string]$Dir, [long]$Code, [string]$Name) {
     if (-not (Test-Path -LiteralPath $metaPath)) { throw 'Build output metadata missing.' }
     $meta = Get-Content -Raw -Encoding utf8 -LiteralPath $metaPath | ConvertFrom-Json
     $elements = @($meta.elements)
-    if ($meta.applicationId -ne 'app.homemusic' -or $meta.variantName -ne 'homemusicRelease' -or $meta.artifactType.type -ne 'APK') { throw 'Build metadata describes another artifact.' }
+    if ($meta.applicationId -ne 'app.weaver' -or $meta.variantName -ne 'weaverRelease' -or $meta.artifactType.type -ne 'APK') { throw 'Build metadata describes another artifact.' }
     if ($elements.Count -ne 1) { throw 'Expected exactly one release APK in build metadata.' }
     $element = $elements[0]
     if ($element.type -ne 'SINGLE' -or @($element.filters).Count -ne 0) { throw 'Release APK is not universal (ABI or density split).' }
@@ -302,7 +302,7 @@ if ($Prebuild) {
         $next = Get-NextVersion $latest
         Write-Host "Prebuild: commit $($head.Substring(0, 12)), the next release will be $($next.name) ($($next.code))."
         Push-Location $AndroidPath
-        try { Measure-Stage 'gradle (tests + release build)' { Invoke-Checked '.\gradlew.bat' @('testHomemusicDebugUnitTest', 'assembleHomemusicRelease', "-PhmVersionCode=$($next.code)", "-PhmVersionName=$($next.name)") } } finally { Pop-Location }
+        try { Measure-Stage 'gradle (tests + release build)' { Invoke-Checked '.\gradlew.bat' @('testWeaverDebugUnitTest', 'assembleWeaverRelease', "-PhmVersionCode=$($next.code)", "-PhmVersionName=$($next.name)") } } finally { Pop-Location }
         Write-Host "Prebuild done for $($next.name) ($($next.code)). After the fast-forward merge the release of this commit takes the build from the Gradle cache; another published version in between makes it miss (correct, just slower)."
     } finally { Write-Timings }
     return
@@ -314,7 +314,7 @@ try { $lock = [IO.File]::Open((Join-Path $destination '.release.lock'), [IO.File
 catch { throw 'Another release is running for this directory.' }
 $scratchRoot = 'B:\AndroidEmu\tmp'
 New-Item -ItemType Directory -Force -Path $scratchRoot | Out-Null
-$temp = Join-Path $scratchRoot ("homemusic-release-" + [guid]::NewGuid().ToString('N'))
+$temp = Join-Path $scratchRoot ("weaver-release-" + [guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     $latestPath = Join-Path $destination 'latest.json'
@@ -345,19 +345,19 @@ try {
         if (-not (Test-Path -LiteralPath $old)) { throw 'Previous APK missing.' }
         if ($latest.sha256 -and (Hash $old) -ine $latest.sha256) { throw 'Previous APK hash mismatch.' }
         $oldInfo = Info-Cached $old ($latest.sha256 ? ([string]$latest.sha256).ToLowerInvariant() : (Hash $old))
-        if ($oldInfo.package -ne 'app.homemusic' -or $oldInfo.code -ne $latest.versionCode -or $oldInfo.version -ne $latest.versionName) { throw 'Previous APK metadata mismatch.' }
+        if ($oldInfo.package -ne 'app.weaver' -or $oldInfo.code -ne $latest.versionCode -or $oldInfo.version -ne $latest.versionName) { throw 'Previous APK metadata mismatch.' }
         $previousCert = $oldInfo.cert
     }
     $classpathFile = Join-Path $temp 'classpath.txt'
     # A stale APK from an earlier build must never be mistaken for this one.
-    $outputDir = Join-Path $AndroidPath 'app\build\outputs\apk\homemusic\release'
+    $outputDir = Join-Path $AndroidPath 'app\build\outputs\apk\weaver\release'
     if (Test-Path -LiteralPath $outputDir) { Remove-Item -LiteralPath $outputDir -Recurse -Force }
     # The unit tests are not repeated when a full green run of exactly this commit on a clean tree is on record (build.gradle,
-    # recordHomeMusicTestsPassed). Anything else - a dirty tree, a new commit, a filtered or failed run - runs them here.
-    $gradleTasks = @('assembleHomemusicRelease', ':app:writeHomeMusicDeltaClasspath')
+    # recordWeaverTestsPassed). Anything else - a dirty tree, a new commit, a filtered or failed run - runs them here.
+    $gradleTasks = @('assembleWeaverRelease', ':app:writeWeaverDeltaClasspath')
     $testsSkipped = Test-TestsRecorded
     if ($testsSkipped) { Write-Host 'Unit tests: skipped, a green full run of this exact commit is on record.' }
-    else { $gradleTasks = @('testHomemusicDebugUnitTest') + $gradleTasks }
+    else { $gradleTasks = @('testWeaverDebugUnitTest') + $gradleTasks }
     if (-not (Test-CacheEnabled)) { Write-Warning 'org.gradle.caching=true is missing in gradle.properties: the release cannot reuse a prebuild.' }
     Warn-EolDrift
     Push-Location $AndroidPath
@@ -370,7 +370,7 @@ try {
     Copy-Stable $apk $snapshot          # every check and every patch below uses this immutable copy
     $apk = $snapshot
     $info = Info $apk
-    if ($info.package -ne 'app.homemusic' -or $info.code -ne $code -or $info.version -ne $VersionName -or ($previousCert -and $info.cert -ne $previousCert)) { throw 'Release APK metadata or certificate mismatch.' }
+    if ($info.package -ne 'app.weaver' -or $info.code -ne $code -or $info.version -ne $VersionName -or ($previousCert -and $info.cert -ne $previousCert)) { throw 'Release APK metadata or certificate mismatch.' }
     # DEX stored uncompressed (build.gradle) keeps patches several times smaller; a compressed DEX would silently lose that.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($apk)
@@ -396,7 +396,7 @@ try {
         $baseInfo = Info-Cached $candidate.FullName $baseSha
         $fileCode = [long]($candidate.BaseName -replace '^.*-', '')
         if ($baseInfo.code -ne $fileCode -or ($latest -and $baseInfo.code -gt $latest.versionCode)) { continue }
-        if ($baseInfo.package -ne 'app.homemusic' -or $baseInfo.cert -ne $info.cert) { Write-Host "Skip $($candidate.Name): another package or signature."; continue }
+        if ($baseInfo.package -ne 'app.weaver' -or $baseInfo.cert -ne $info.cert) { Write-Host "Skip $($candidate.Name): another package or signature."; continue }
         $work += [pscustomobject]@{ Name = $candidate.Name; Path = $candidate.FullName; Sha = $baseSha; Info = $baseInfo }
     }
     Save-InfoCache
@@ -434,7 +434,7 @@ try {
     Check-Source
     if ((Source-Id) -ne $sourceId) { throw 'Android sources changed during release.' }
     Install-Immutable $apk (Join-Path $artifacts $fullName)
-    $legacy = "HomeMusic-$VersionName-$code.apk"
+    $legacy = "Weaver-$VersionName-$code.apk"
     Install-Immutable $apk (Join-Path $destination $legacy)
     if ($staging -and $HubUrl -eq 'http://localhost:8080') {
         Write-Host 'Staging: the Hub download check is skipped (no -HubUrl).'

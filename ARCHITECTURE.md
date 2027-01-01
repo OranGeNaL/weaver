@@ -1,4 +1,4 @@
-# Архитектурная карта HomeMusic
+# Архитектурная карта Weaver
 
 > Составлено по состоянию репозитория `weaver` (ветка `master`, коммит `509bb43`).
 > Основные источники: `docker-compose.yml`, `hub/app/**`, `embedder/app/**`, `web/src/**`,
@@ -8,7 +8,7 @@
 
 ## 0. Краткое резюме
 
-HomeMusic — это персональный музыкальный сервис, развёрнутый на домашнем ПК в Docker Compose. Он объединяет две крупные подсистемы:
+Weaver — это персональный музыкальный сервис, развёрнутый на домашнем ПК в Docker Compose. Он объединяет две крупные подсистемы:
 
 | Подсистема | Технологии | Назначение |
 |---|---|---|
@@ -34,7 +34,7 @@ HomeMusic — это персональный музыкальный серви�
 
 ```text
 ┌──────────────────────┐
-│ Android HomeMusic    │  форк Tempus + WebView с PWA
+│ Android Weaver    │  форк Tempus + WebView с PWA
 │ (Tempus-форк)        │
 └──────────┬───────────┘
            │
@@ -233,7 +233,7 @@ HomeMusic — это персональный музыкальный серви�
 - **`ref`** — каталожный идентификатор: `dz:<id>`, `hm:<id>`, `file:<provider>:<id>`; библиотечный трек адресуется
   `lib:<uid>`.
 - **`uid`** — UUID трека, альбома и артиста, публичный и единственный идентификатор каталога; в legacy-файлы и при
-  экспорте/материализации пишется как `HOMEMUSIC_TRACK_ID` / `HOMEMUSIC_ALBUM_ID`.
+  экспорте/материализации пишется как `WEAVER_TRACK_ID` / `WEAVER_ALBUM_ID`.
 - **`fingerprint`** — нормализованный `artist|title` для дедупликации.
 - **`event_id`** — клиентский ID события; повторная отправка не создаёт дубль.
 - **`mix_id` / `session_id`** — контекст рекомендаций.
@@ -380,7 +380,7 @@ GET /api/listen/stream?ref=…
 - Серверные копии лежат в `DATA_DIR/cache/listen`.
 - Для источников без plain HTTP audio (SoundCloud/HLS) сначала скачивается копия.
 - `q=mobile` → Ogg Opus 160 kbps, копии в `DATA_DIR/cache/listen-light`.
-- `X-HomeMusic-Listen-Kind` и `X-HomeMusic-Variant` сообщают клиенту, что именно отдано.
+- `X-Weaver-Listen-Kind` и `X-Weaver-Variant` сообщают клиенту, что именно отдано.
 
 ### 6.5. История и вкус
 
@@ -594,7 +594,7 @@ web/src/
 |---|---|
 | `lib/session.ts` | контекст текущего пользователя |
 | `lib/listen.ts` | собственный браузерный плеер, очередь, отчёты о прослушивании |
-| `lib/player.ts` | мост в Android-плеер через `HomeMusicAndroid` |
+| `lib/player.ts` | мост в Android-плеер через `WeaverAndroid` |
 | `lib/wave.ts` | клиент «Моей волны» |
 | `lib/smartShuffle.ts` | клиент умного шаффла |
 | `lib/plays.ts` | отправка событий и launch-контекст |
@@ -631,7 +631,7 @@ web/src/
 
 ### 8.6. Интеграция с Android
 
-Через `window.HomeMusicAndroid`:
+Через `window.WeaverAndroid`:
 
 - `playQueue(itemsJson, index)`;
 - `playWave(waveJson)`;
@@ -697,7 +697,7 @@ web/src/
    Отдельного медиасервера нет: учётные записи, ♥, плейлисты, история и файлы библиотеки принадлежат Hub.
 
 2. **Стабильные ID важнее путей.**
-   `HOMEMUSIC_TRACK_ID` и `HOMEMUSIC_ALBUM_ID` пишутся только при экспорте/материализации (и остаются в legacy-файлах), поэтому правка метаданных и логического пути не перезаписывает блоб.
+   `WEAVER_TRACK_ID` и `WEAVER_ALBUM_ID` пишутся только при экспорте/материализации (и остаются в legacy-файлах), поэтому правка метаданных и логического пути не перезаписывает блоб.
 
 3. **Двухуровневая конфигурация.**
    Секреты — только `.env`; поведение — `config.yaml`. `config.yaml` монтируется read-only.
