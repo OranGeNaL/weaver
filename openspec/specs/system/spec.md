@@ -1,6 +1,6 @@
 ## Purpose
 
-Домен описывает системные контракты HomeMusic: health и capabilities, SSE-события, Share Target, обновления Android-приложения, административную аналитику, housekeeping и раздачу PWA. Признак внешнего медиасервера в health отсутствует. iOS сейчас не поддерживается; клиентские возможности определяются через `/healthz`.
+Домен описывает системные контракты Weaver: health и capabilities, SSE-события, Share Target, обновления Android-приложения, административную аналитику, housekeeping и раздачу PWA. Признак внешнего медиасервера в health отсутствует. iOS сейчас не поддерживается; клиентские возможности определяются через `/healthz`.
 
 ## Requirements
 
@@ -240,7 +240,7 @@ Hub SHALL раздавать собранную PWA из `hub/app/static` и о�
 
 ### Requirement: Клиентские режимы и мост Android
 
-Hub SHALL поддерживать PWA в браузере и PWA внутри Android WebView. Embedded-режим MUST определяться наличием параметра `embedded` (в том числе `embedded=0`), объектом `HomeMusicAndroid` или User-Agent `HomeMusicAndroid/<version>`; iOS сейчас не поддерживается.
+Hub SHALL поддерживать PWA в браузере и PWA внутри Android WebView. Embedded-режим MUST определяться наличием параметра `embedded` (в том числе `embedded=0`), объектом `WeaverAndroid` или User-Agent `WeaverAndroid/<version>`; iOS сейчас не поддерживается.
 
 #### Scenario: Обычный браузер
 - **WHEN** PWA открыта без Android-моста
@@ -251,7 +251,7 @@ Hub SHALL поддерживать PWA в браузере и PWA внутри A
 - **THEN** навигация остаётся нативной, а PWA показывает только разделы Хаба
 
 #### Scenario: Нативный плеер
-- **WHEN** доступен `HomeMusicAndroid.playQueue` или `playWave`
+- **WHEN** доступен `WeaverAndroid.playQueue` или `playWave`
 - **THEN** PWA передаёт очередь или волну нативному плееру
 - **AND** страничный плеер не играет одновременно
 

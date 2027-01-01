@@ -11,7 +11,7 @@
 - `admin/` — отдельное SPA по `/admin/` с одной страницей настроек (группы `sources`, `hitmoz`, `matching`, `mixes` и т. д. подряд), формой комментария и историей/откатом; API `/api/admin/settings*` отдаёт allowlist `AppConfig` без `oidc.*` и секретов.
 - Пользователи, инвайты и инсайты доступны только в PWA (`/#/admin`, `/#/admin/user/:id`, `/#/admin/insights`) через `/api/admin/users*`, `/api/admin/invites*`, `/api/admin/insights/*`.
 - OIDC-провайдеры читаются из `config.yaml` (`AppConfig.oidc.providers`), секрет хранится в `client_secret` или Fernet-поле `client_secret_enc`; `/api/auth/options` и OIDC-вход используют включённые провайдеры; `HUB_SECRET_KEY` расшифровывает секреты.
-- PWA, Android-контракт `/app/*`, `HomeMusicAndroid`, SSE и существующие ответы API сохраняются.
+- PWA, Android-контракт `/app/*`, `WeaverAndroid`, SSE и существующие ответы API сохраняются.
 
 **Предлагаемое изменение:**
 
@@ -35,6 +35,6 @@
 - **API:** аддитивно расширяются `GET/PUT /api/admin/settings` и `POST /api/admin/settings/rollback` (`section`, `sections`); добавляются `GET/PUT/DELETE /api/admin/oidc/providers*` и `GET /api/admin/oidc/providers/history`. Существующие endpoint'ы пользователей/инвайтов/insights переиспользуются без изменений. Ломающих изменений нет, capabilities `/healthz` не расширяются.
 - **БД:** новые таблицы Postgres (`oidc_providers`, `oidc_providers_state`, `oidc_provider_history`) через Alembic-миграцию с обратимым `downgrade`; существующие таблицы и данные не меняются, `config.yaml` и `.env` не редактируются API.
 - **Фоновые задачи и SSE:** контракт SSE не меняется; новых потоков/брокеров нет. Изменения OIDC применяются в момент следующего вызова `oidc.providers()` (без рестарта), изменения настроек следуют прежней семантике `runtime`/`restart`.
-- **Клиенты:** `web/` (PWA) не изменяется; Android-контракт `/app/*` и `HomeMusicAndroid` не меняется; `/admin/` остаётся отдельной сборкой без service worker и моста.
+- **Клиенты:** `web/` (PWA) не изменяется; Android-контракт `/app/*` и `WeaverAndroid` не меняется; `/admin/` остаётся отдельной сборкой без service worker и моста.
 - **Проверка:** pytest (API настроек, новый модуль OIDC-провайдеров, миграция upgrade/downgrade/upgrade, маршрутизация `/admin/*`, регрессия существующих admin/insights/auth-тестов), `ruff check`/`ruff format --check`, `cd admin && npm run typecheck && npm run build`, регрессия `cd web && npm run typecheck && npm run build`, обновление `hub/API.md`, финальный `council-validate`.
 - **Обратная совместимость:** старый клиент админки игнорирует новые поля; PWA-экраны и их API не тронуты; пустые таблицы OIDC-провайдеров дают прежнее поведение из `config.yaml`/env; старые `config.yaml`-провайдеры продолжают работать и отображаться в админке.

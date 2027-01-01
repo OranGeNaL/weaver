@@ -17,7 +17,7 @@ Hub SHALL подбирать файл для `GET /api/listen?ref=...` тем ж
 #### Scenario: q=mobile
 - **WHEN** клиент в лимитной сети запрашивает библиотечный трек
 - **THEN** PWA передаёт `q=mobile`
-- **AND** Hub отвечает `X-HomeMusic-Variant`
+- **AND** Hub отвечает `X-Weaver-Variant`
 
 #### Scenario: Старый lib:int
 - **WHEN** запрошен legacy `ref=lib:<int>` до этапа 7

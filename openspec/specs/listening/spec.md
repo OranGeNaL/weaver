@@ -21,7 +21,7 @@ Hub SHALL подбирать файл для `GET /api/listen?ref=...` тем ж
 #### Scenario: q=mobile
 - **WHEN** клиент в лимитной сети запрашивает библиотечный трек
 - **THEN** PWA передаёт `q=mobile`
-- **AND** Hub отвечает `X-HomeMusic-Variant`
+- **AND** Hub отвечает `X-Weaver-Variant`
 
 #### Scenario: Старый lib:int
 - **WHEN** запрошена legacy-форма ссылки на библиотечный трек (`lib:<int>`)
@@ -87,24 +87,24 @@ Hub SHALL отдавать аудио через `GET /api/listen/stream` с п�
 
 ### Requirement: Лёгкий вариант для мобильной сети
 
-Hub SHALL поддерживать `q=mobile`: тяжёлый файл MUST отдаваться как Ogg Opus 160 кбит/с, лёгкий — как оригинал. Ответ MUST сообщать фактический вариант через `X-HomeMusic-Variant`.
+Hub SHALL поддерживать `q=mobile`: тяжёлый файл MUST отдаваться как Ogg Opus 160 кбит/с, лёгкий — как оригинал. Ответ MUST сообщать фактический вариант через `X-Weaver-Variant`.
 
 #### Scenario: Тяжёлый файл
 - **WHEN** клиент запрашивает `q=mobile` для файла выше 192 кбит/с
-- **THEN** Hub отдаёт Opus-копию с `X-HomeMusic-Variant: light`
+- **THEN** Hub отдаёт Opus-копию с `X-Weaver-Variant: light`
 
 #### Scenario: Лёгкий файл
 - **WHEN** файл уже не тяжелее порога
-- **THEN** Hub отдаёт оригинал с `X-HomeMusic-Variant: original`
+- **THEN** Hub отдаёт оригинал с `X-Weaver-Variant: original`
 
 #### Scenario: Копия ещё не готова
 - **WHEN** Opus-копия не успела создаться
-- **THEN** Hub отдаёт оригинал с `X-HomeMusic-Variant: original-pending`
+- **THEN** Hub отдаёт оригинал с `X-Weaver-Variant: original-pending`
 - **AND** завершает копию в фоне
 
 ### Requirement: Учёт начала прослушивания
 
-Hub SHALL считать запрос потока с начала прослушиванием, кроме запросов с `X-HomeMusic-Prefetch: 1`. Первое прослушивание трека импорта в режиме `economy` MUST запускать его загрузку.
+Hub SHALL считать запрос потока с начала прослушиванием, кроме запросов с `X-Weaver-Prefetch: 1`. Первое прослушивание трека импорта в режиме `economy` MUST запускать его загрузку.
 
 #### Scenario: Обычный старт
 - **WHEN** клиент запрашивает поток без `Range` или с `bytes=0-`
@@ -112,7 +112,7 @@ Hub SHALL считать запрос потока с начала прослу�
 - **AND** для трека импорта `economy` ставит загрузку в очередь
 
 #### Scenario: Предзагрузка следующего трека
-- **WHEN** запрос содержит `X-HomeMusic-Prefetch: 1`
+- **WHEN** запрос содержит `X-Weaver-Prefetch: 1`
 - **THEN** Hub не считает это прослушиванием
 
 ### Requirement: Приём событий воспроизведения

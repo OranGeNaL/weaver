@@ -45,7 +45,7 @@ Navidrome перестаёт быть владельцем чего-либо: е
 
 - БД — Postgres; SQLite выводится. Alembic остаётся обязательным.
 - Библиотека — S3 primary (RustFS в compose по умолчанию, внешний S3 через конфиг); локальный диск — staging и hot-cache.
-- Клиенты — PWA; мобильное приложение и Subsonic-протокол не входят в целевую модель. Android-эндпоинты `/app/*`, bridge `HomeMusicAndroid` и `embedded`-режим остаются в силе как существующий контракт, но не развиваются; их удаление — вне серии и требует отдельного breaking-change.
+- Клиенты — PWA; мобильное приложение и Subsonic-протокол не входят в целевую модель. Android-эндпоинты `/app/*`, bridge `WeaverAndroid` и `embedded`-режим остаются в силе как существующий контракт, но не развиваются; их удаление — вне серии и требует отдельного breaking-change.
 - Очередь и EventBus остаются in-process: изменение числа процессов не входит в серию.
 
 ### 5. Контракт серии
@@ -64,7 +64,7 @@ Navidrome перестаёт быть владельцем чего-либо: е
 
 - В context заменить: «SQLite + WAL» (`:15`) и «SQLite — единственная БД Hub; миграции обязательны» (`:28`) → Postgres; «Navidrome — источник истины / Subsonic API» (`:26-27`, `:9`) → Hub владеет учётками, ♥, плейлистами, историей и каталогом; «Navidrome как внешний медиасервер» (`:19`) → S3/RustFS; «файлы библиотеки под `MUSIC_ROOT`, метаданные/Navidrome — в `library`» (`:33-34`) → S3 primary + staging/hot-cache на локальном диске; `library` без Navidrome (`:40`); «SQLAlchemy-модели/SQLite» (`:25`) → Postgres; «не добавляй прямые вызовы Navidrome» (`:64`) → удалить; Android — существующий контракт без развития (`:45`, `:76-82`); «адаптеры … и Navidrome» (`:97`) → убрать.
 - В `design.rules` заменить «MUST сохранять Navidrome как источник истины» (`:96`) и упоминание Navidrome в адаптерах (`:97`) на «Hub — источник истины для учёток, ♥, плейлистов, истории и каталога; Navidrome не используется». Добавить: Postgres + Alembic; S3-блобы только через `storage`; `auth` — локальные учётки + JWT + OIDC RP; JWT передаётся в существующей HttpOnly-cookie `hm_session` на всём протяжении серии; payload меняется на этапе 4, имя/scope cookie — отдельный breaking-change с правкой правила `:61`; никаких прямых обращений к ND из доменов; новые объекты библиотеки — только через импорт Hub.
-- В `proposal.rules` и `tasks.rules` заменить упоминания SQLite/Navidrome на целевую модель; в `operations.apply.guidance` (`:118`) заменить «проверь PWA и Android-совместимость» на «проверь PWA и capability-совместимость; `/app/*` и `HomeMusicAndroid` контракт не ломать»; сохранить требования к Alembic, capability/version и тестам.
+- В `proposal.rules` и `tasks.rules` заменить упоминания SQLite/Navidrome на целевую модель; в `operations.apply.guidance` (`:118`) заменить «проверь PWA и Android-совместимость» на «проверь PWA и capability-совместимость; `/app/*` и `WeaverAndroid` контракт не ломать»; сохранить требования к Alembic, capability/version и тестам.
 - В `operations.apply.guidance` заменить «Сначала обнови спецификацию, затем код и тесты» на «Сначала обнови delta-спеку внутри change; базовые `openspec/specs/*` меняются только при архивации».
 - В `.gitignore` добавить исключение `!openspec/config.yaml`, чтобы рамка версионировалась; корневой локальный `config.yaml` остаётся игнорируемым.
 

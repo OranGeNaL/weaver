@@ -22,7 +22,7 @@ Hub SHALL раздавать отдельное админ-приложение 
 #### Scenario: PWA и Android не затронуты
 - **WHEN** клиент открывает `/` или маршрут PWA
 - **THEN** Hub отдаёт прежнюю PWA
-- **AND** контракт `/app/*` и мост `HomeMusicAndroid` не меняются
+- **AND** контракт `/app/*` и мост `WeaverAndroid` не меняются
 
 ### Requirement: Доступ к API настроек
 

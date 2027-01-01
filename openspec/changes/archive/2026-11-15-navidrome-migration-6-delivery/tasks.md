@@ -18,7 +18,7 @@
 - [x] 3.1 Перевести `lib/listen.ts`, `lib/player.ts`, `pages/Player.tsx`, `pages/LibraryAlbum.tsx`, `pages/MediaLibrary.tsx`, `components/MiniPlayer.tsx`, `components/catalog.tsx`, `components/TrackMenu.tsx` и `lib/stars.ts` на `lib:<uid>`/`uid`; проверить очередь, перемотку, следующий трек и ♥.
 - [x] 3.2 Зафиксировать payload WebView-моста `{ref:"lib:<uid>"}`; `{song_id: nd_song_id}` — deprecated до этапа 7; проверить тест старого формата и payload.
 - [x] 3.4 Научить `smart shuffle`, `plays` и `api/plays.py` принимать `lib:<uid>`/`uid`, резолвить в `tracks.uid` до `Bpmap`/`is_ref`; проверить `web/src/lib/smartShuffle.ts`, `lib/listen.ts`, `hub/app/api/smart_shuffle.py`, `hub/app/plays.py`, `hub/app/api/plays.py`.
-- [x] 3.3 Реализовать выбор `q=mobile` в `listenStreamUrl` по `navigator.connection.saveData`/`effectiveType`; проверить тест URL и `X-HomeMusic-Variant` для библиотечного трека из S3-кэша.
+- [x] 3.3 Реализовать выбор `q=mobile` в `listenStreamUrl` по `navigator.connection.saveData`/`effectiveType`; проверить тест URL и `X-Weaver-Variant` для библиотечного трека из S3-кэша.
 
 ## 4. Проверка
 
