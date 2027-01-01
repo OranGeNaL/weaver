@@ -490,6 +490,49 @@ async def test_full_song_request_never_plays_a_preview(env):
     assert not any(call.request.url.host == "preview.test" for call in env["mock"].calls)
 
 
+async def test_cached_preview_is_re_evaluated_when_a_download_only_source_appears(env):
+    from app import listen
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["kind"] == "preview"
+    assert hm.searched == 1 and fm.searched == 1
+    await listen.reset()
+
+    # sources unchanged: the remembered preview is used without searching again
+    assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["kind"] == "preview"
+    assert hm.searched == 1 and fm.searched == 1
+    await listen.reset()
+
+    # a new download-only provider changed the source list: the old preview is re-evaluated
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    svc.providers["bilibili"] = bili
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    assert bili.searched == 1 and bili.fetched == 1
+
+
+async def test_cached_preview_is_re_evaluated_when_source_order_changes(env):
+    from app import listen
+    from app.config import get_settings
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["kind"] == "preview"
+    await listen.reset()
+
+    get_settings().cfg.sources.ru = ["hitmos_fm", "hitmoz"]
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "preview"
+    assert hm.searched == 2 and fm.searched == 2
+
+    # the new preview is remembered with the new source list
+    await listen.reset()
+    assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["kind"] == "preview"
+    assert hm.searched == 2 and fm.searched == 2
+
+
 async def test_full_song_replaces_a_cached_preview_with_the_download_fallback(env):
     from app.services import svc
 

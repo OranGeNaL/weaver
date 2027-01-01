@@ -18,6 +18,9 @@ SMTP_SECRET = "SUPER_SECRET_SMTP"
 LLM_SECRET = "SUPER_SECRET_LLM"
 
 CONFIG_YAML = f"""
+sources:
+  default: [hitmoz, bilibili]
+  ru: [hitmoz, hitmos_fm, bilibili]
 matching:
   auto_threshold: 0.8
 oidc:
@@ -281,6 +284,9 @@ async def test_get_returns_allowlist_with_sources_and_metadata(env):
         assert item["section"] in section_ids
         assert item["group"]
     assert items["sources.ru"]["section"] == "sources"
+    assert items["sources.ru"]["value"] == ["hitmoz", "hitmos_fm", "bilibili"]
+    assert items["sources.ru"]["source"] == "config"
+    assert items["sources.default"]["value"] == ["hitmoz", "bilibili"]
     assert items["hitmoz.domains"]["section"] == "sources"
     assert items["soulseek.format"]["section"] == "sources"
     assert items["ytdlp.search_prefix"]["section"] == "sources"
@@ -319,6 +325,32 @@ def test_all_fields_have_known_section_and_stable_order():
     for field in instance_settings.FIELDS:
         assert field.section in section_ids, field.key
         assert field.group in instance_settings.GROUP_SECTION
+
+
+async def test_bilibili_source_is_allowed_and_editable_while_soulseek_is_rejected(env):
+    r = await env["admin"].get("/api/admin/settings")
+    assert r.status_code == 200, r.text
+
+    r = await env["admin"].put(
+        "/api/admin/settings",
+        json={
+            "revision": 0,
+            "changes": {
+                "sources.ru": ["hitmoz", "bilibili"],
+                "sources.default": ["bilibili", "hitmoz"],
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    items = by_key(r.json())
+    assert items["sources.ru"]["value"] == ["hitmoz", "bilibili"]
+    assert items["sources.default"]["value"] == ["bilibili", "hitmoz"]
+
+    for key in ("sources.ru", "sources.default", "sources.download_fallback", "sources.reuploads"):
+        r = await env["admin"].put("/api/admin/settings", json={"revision": 1, "changes": {key: ["soulseek"]}})
+        assert r.status_code == 422, (key, r.text)
+        assert "soulseek" in r.json()["detail"]
+    assert (await env["admin"].get("/api/admin/settings")).json()["revision"] == 1
 
 
 async def test_put_rejects_forbidden_keys_and_preserves_state(env):

@@ -40,7 +40,7 @@ Applies = Literal["runtime", "restart"]
 Source = Literal["default", "config", "override"]
 Action = Literal["set", "reset", "rollback"]
 
-SOURCE_NAMES = frozenset({"hitmoz", "hitmos_fm", "soundcloud", "yt_reupload", "ytdlp"})
+SOURCE_NAMES = frozenset({"hitmoz", "hitmos_fm", "soundcloud", "yt_reupload", "ytdlp", "bilibili"})
 ALLOWED_EXTENSIONS = frozenset(
     {"mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "aiff", "aif", "ape", "wma", "alac", "m4b"}
 )

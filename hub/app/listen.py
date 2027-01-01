@@ -955,7 +955,16 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
     found = await _library_track(query)
     if found is not None:
         return _library_choice(ref, q.artist, q.title, q.duration_s, found, query=query)
-    choice = Choice(ref, "preview", q.artist, q.title, PREVIEW_S, query=query, transient=bool(trouble))
+    choice = Choice(
+        ref,
+        "preview",
+        q.artist,
+        q.title,
+        PREVIEW_S,
+        query=query,
+        pquery=pq.model_dump(),
+        transient=bool(trouble),
+    )
     if t.preview_url and (full_only or not probe or await _opens_bounded(choice)):
         return choice
     if trouble:
@@ -1735,6 +1744,10 @@ async def _remembered(ref: str, *, library: bool = True) -> Choice | None:
         and _outranked(c.candidate.provider, c.pquery, d.get("sources") or [])
     ):
         return None  # picked before a preferred source was added (YouTube after SoundCloud for Russian tracks)
+    if c.kind == "preview" and (
+        not c.pquery or _source_names(c.pquery) != (d.get("sources") or []) or "sources" not in d
+    ):
+        return None  # sources changed since "nothing found": search again (e.g. a download-only source appeared)
     if library and c.query:
         found = await _library_track(c.query)
         if found is not None:
