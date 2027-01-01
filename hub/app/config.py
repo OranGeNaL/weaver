@@ -39,9 +39,10 @@ class HitmosFmCfg(BaseModel):
 
 
 class SoulseekCfg(BaseModel):
-    """Soulseek (slskd): a background source for library downloads only, never for listening (a peer's queue and
-    the whole-file transfer take seconds to minutes). It is tried first and takes only files better than the
-    regular sources give: FLAC by default."""
+    """Soulseek (slskd): tried first for library downloads (taking only files better than the regular sources
+    give: FLAC by default). In listening it is an extra download-only fallback after streaming sources: the
+    matching file is downloaded to the local cache under bounded time budgets (a peer's queue and the whole-file
+    transfer may take a while)."""
 
     format: Literal["any", "flac", "mp3"] = "flac"
     min_mp3_bitrate_kbps: int = Field(default=320, ge=0, le=320)
@@ -55,9 +56,11 @@ class SoulseekCfg(BaseModel):
 
 class BilibiliCfg(BaseModel):
     """Bilibili: бесплатный неофициальный источник пользовательских re-upload'ов. Только download-only
-    (`streams=false`): поиск идёт через публичный web API, аудио скачивается через yt-dlp в локальную копию."""
+    (`streams=false`): поиск идёт через публичный web API, аудио скачивается через yt-dlp в локальную копию.
+    Opt-in: выключен по умолчанию; чтобы включить, задайте enabled=true и добавьте `bilibili` в `sources`
+    (или `sources.download_fallback`)."""
 
-    enabled: bool = True
+    enabled: bool = False
     domains: list[str] = ["api.bilibili.com", "www.bilibili.com"]
     rate_per_sec: float = Field(default=1.0, gt=0)
     search_timeout_s: float = Field(default=8.0, ge=1, le=30)

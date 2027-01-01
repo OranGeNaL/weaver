@@ -409,9 +409,12 @@ Hub 500 px вместо исходных. «Микс дня на телефон�
 
 Бесплатный источник пользовательских re-upload'ов Bilibili. **Это не официальный каталог:** ролики загружают
 пользователи, возможны несоответствие качества/версии и нарушение авторских прав или ToS Bilibili; включайте и
-используйте только если принимаете этот риск. По умолчанию в коде источник не добавлен в порядок `sources`; в
-`config.example.yaml` (и локальном `config.yaml`) он стоит в конце `sources.ru`/`sources.default`, а провайдер
-регистрируется при `bilibili.enabled: true` (`false` полностью убирает его из `svc.providers`).
+используйте только если принимаете этот риск. Источник **opt-in и по умолчанию выключен**: в коде
+`BilibiliCfg.enabled = false`, в `config.example.yaml` стоит `enabled: false` и `bilibili` не добавлен в
+`sources`. Чтобы включить: задайте `bilibili.enabled: true` **и** добавьте `bilibili` в `sources.ru`/
+`sources.default` (обычно в конец) и/или в `sources.download_fallback`. Только тогда провайдер регистрируется в
+`svc.providers` и участвует в прослушивании/загрузках; вне `sources`/`download_fallback` он автоматически не
+опрашивается (в отличие от Soulseek, который остаётся extra-fallback при включённом аккаунте и `health()=ready`).
 
 - Поиск: публичный web API `api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=…` через
   egress-guard/allowlist (`domains`: `api.bilibili.com`, `www.bilibili.com`, только HTTPS, запрет private/loopback,
@@ -429,10 +432,14 @@ Hub 500 px вместо исходных. «Микс дня на телефон�
   `FFmpegExtractAudio` в `m4a` по умолчанию — AAC remux без перекодирования, либо `mp3`, `overwrite`, progress hook,
   отмена, таймаут `download_timeout_s`, проверка пути внутри staging и размера `max_file_mb`). Ошибки — русские,
   без внутренних адресов/URL; `fetch` не принимает произвольный URL от клиента.
-- Прослушивание Bilibili идёт через download-only fallback: после streaming-источников и `sources.download_fallback`
-  кандидат скачивается в локальный кэш и стримится как `kind="full"` (`provider="bilibili"`). При ошибке/таймауте/
-  недоступности (включая `-412` risk control) Хаб идёт к следующему источнику/библиотеке и только затем к Deezer
-  preview при наличии `preview_url`; `full=1` превью не отдаёт (`503`). В `/api/search/providers?group=sources`
+- Прослушивание Bilibili идёт через download-only fallback: сначала всегда опрашиваются streaming-источники
+  (`streams != False`), и только если они не дали пригодного кандидата — download-only из `sources`/
+  `download_fallback` (Bilibili в любом месте списка не может выиграть у streaming). Кандидат скачивается в
+  локальный кэш (ключ учитывает `ref` + провайдера + `provider_id`, готовая копия помечается атомарно) и стримится
+  как `kind="full"` (`provider="bilibili"`). При ошибке/таймауте/недоступности (включая `-412` risk control) Хаб
+  идёт к следующему источнику/библиотеке и только затем к Deezer preview при наличии `preview_url`; `full=1` превью
+  не отдаёт (`503`). Таймаут/отмена загрузки дожидается остановки yt-dlp/ffmpeg и только потом очищает staging.
+  В `/api/search/providers?group=sources`
   файл доступен с `provider="bilibili"`, `provider_id="BV…"` и слушается/скачивается по `file:bilibili:BV…`
   (как и любой другой `candidate_token`). Если Bilibili выключен/недоступен, порядок и поведение остальных
   источников и прослушивания не меняются. Настройки — секция `bilibili:` в `config.example.yaml`.
@@ -536,9 +543,10 @@ curl http://localhost:8080/healthz
   загруженные с 2026-05-01, не берутся; источники перезаливов
   без цензуры `sources.reuploads` — YouTube и SoundCloud, домены hitmoz, пороги сопоставления). `sources.download_fallback`
   (по умолчанию `[soundcloud]`, `[]` отключает) — резерв полной записи для загрузки и прослушивания после отказа обычных источников, в том числе
-  проверки «не робот» YouTube; `bilibili` в конце `sources.default`/`sources.ru` и включённые download-only провайдеры
-  (`Soulseek`, Bilibili) пробуются как fallback после streaming и до Deezer preview (только при `preview_url`),
-  скачивая локальную копию с ограниченными таймаутами; `full=1` превью не подменяет. Действуют те же проверки
+  проверки «не робот» YouTube; `bilibili` — opt-in (`bilibili.enabled: false` по умолчанию; включить и добавить в `sources`/`download_fallback`)
+  и, как Soulseek, download-only провайдеры пробуются только как fallback после всех streaming-источников и до
+  Deezer preview (только при `preview_url`), скачивая локальную копию с ограниченными таймаутами; `full=1` превью
+  не подменяет. Действуют те же проверки
   исполнителя, версии и длительности; короткое превью полной песней не становится. Приложение с 1.14.1 запрашивает
   только полную запись (`full=1`): при её недоступности показывает ошибку вместо 30-секундного превью, а старый кэш
   превью больше не использует. ИИ-провайдер — `.env` (`LLM_BASE_URL`, `LLM_MODEL`;

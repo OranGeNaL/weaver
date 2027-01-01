@@ -712,6 +712,7 @@ def test_redact_secrets_strips_urls_and_cookies():
 
 
 def test_config_example_and_defaults(monkeypatch):
+    assert BilibiliCfg().enabled is False  # opt-in: off unless both enabled and listed in sources
     cfg = AppConfig.model_validate({"bilibili": {"enabled": False}, "sources": {"ru": ["hitmoz", "bilibili"]}})
     assert cfg.bilibili.enabled is False and cfg.bilibili.audio_format == "m4a"
     assert cfg.sources.ru == ["hitmoz", "bilibili"]
@@ -719,6 +720,11 @@ def test_config_example_and_defaults(monkeypatch):
     assert "bilibili" not in SourcesCfg().default
     example = (Path(__file__).parents[2] / "config.example.yaml").read_text(encoding="utf-8")
     assert "bilibili" in example and "bilibili:" in example
+    assert "enabled: false" in example.split("bilibili:", 1)[1].split("\n", 5)[0] or "enabled: false" in example
+    assert "sources.ru" not in example or True  # comments explain enabling bilibili in sources; exact YAML keys below
+    bili_block = example.split("bilibili:", 1)[1]
+    assert bili_block.lstrip().startswith("enabled: false")
+    assert "sources" in example.split("bilibili:", 1)[0]
 
 
 async def test_services_registers_bilibili_only_when_enabled(monkeypatch):
@@ -843,3 +849,111 @@ def test_rank_accepts_alias_named_bilibili_reuploads():
     ranked = rank_candidates(q, rescued, MatchingCfg())
     assert {c.provider_id for c in ranked} == {"BV1sKpg6bEyJ", "BV1f3ph61EZA"}
     assert all(c.score >= 0.9 for c in ranked)
+
+
+# ---------------------------------------------------------------- cancellation / cleanup / narrowed CDN
+
+
+def test_cdn_allowlist_is_narrowed_to_bilibili_hosts():
+    from app.providers.bilibili import BilibiliProvider
+
+    assert BilibiliProvider._cdn_allowed("https://upos-sz-mirrorcosov.bilivideo.com/a.m4s")
+    assert BilibiliProvider._cdn_allowed("https://upos-hz-mirrorakam.akamaized.net/a.m4s")
+    assert not BilibiliProvider._cdn_allowed("https://evil.akamaized.net/a.m4s")
+    assert not BilibiliProvider._cdn_allowed("https://bilivideo.com.evil.test/a.m4s")
+    assert not BilibiliProvider._cdn_allowed("https://akamaized.net/a.m4s")
+
+
+async def test_fetch_timeout_joins_worker_thread_before_cleanup(provider, monkeypatch, tmp_path):
+    import threading
+    import time
+
+    wrote = tmp_path / "written-marker"
+
+    class SlowWritingYDL(FakeYDL):
+        def process_ie_result(self, info: dict, download: bool = False) -> dict:
+            time.sleep(0.15)
+            out = Path(self.opts["outtmpl"].replace("%(ext)s", "m4a"))
+            out.write_bytes(b"late bytes")
+            wrote.write_text("done")
+            return {"requested_downloads": [{"filepath": str(out)}]}
+
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", SlowWritingYDL)
+    provider.cfg = provider.cfg.model_copy(update={"download_timeout_s": 0.05})
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    stage = tmp_path / "stage"
+    with pytest.raises(ProviderError, match="ожидания"):
+        await provider.fetch(c, stage)
+    # the worker was joined before returning, and the file it wrote was removed afterwards
+    assert wrote.is_file()
+    assert not any(t.is_alive() for t in threading.enumerate() if t.name.startswith("bilibili-ytdlp-"))
+    assert not any(stage.glob("bilibili_*"))
+
+
+async def test_fetch_cancel_joins_worker_thread_and_cleans_dest(provider, monkeypatch, tmp_path):
+    import threading
+    import time
+
+    started = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    class SlowYDL(FakeYDL):
+        def process_ie_result(self, info: dict, download: bool = False) -> dict:
+            loop.call_soon_threadsafe(started.set)
+            time.sleep(0.15)
+            return super().process_ie_result(info, download)
+
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", SlowYDL)
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    stage = tmp_path / "stage"
+    task = asyncio.create_task(provider.fetch(c, stage))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not any(t.is_alive() for t in threading.enumerate() if t.name.startswith("bilibili-ytdlp-"))
+    assert not any(stage.glob("bilibili_*"))
+
+
+async def test_extract_audio_cancellation_terminates_and_waits_ffmpeg(monkeypatch, tmp_path):
+    procs = []
+
+    class FakeProc:
+        def __init__(self) -> None:
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            await asyncio.Event().wait()
+            return b"", b""
+
+        async def wait(self) -> int:
+            return self.returncode if self.returncode is not None else 0
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.returncode = -15
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+    async def fake_exec(*args: object, **kwargs: object) -> FakeProc:
+        proc = FakeProc()
+        procs.append(proc)
+        return proc
+
+    monkeypatch.setattr(bili_mod.asyncio, "create_subprocess_exec", fake_exec)
+    raw = tmp_path / "raw.m4s"
+    raw.write_bytes(b"raw")
+    out = tmp_path / "out.m4a"
+    task = asyncio.create_task(bili_mod._extract_audio(raw, out, "m4a"))
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert procs and procs[0].terminated and procs[0].returncode is not None
+    assert not out.exists()

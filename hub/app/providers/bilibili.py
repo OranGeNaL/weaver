@@ -65,8 +65,15 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _BV_IN_TEXT_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _AUDIO_EXTS = {".m4a", ".mp3", ".mp4", ".aac", ".opus", ".ogg", ".flac", ".webm"}
 _MAX_CACHE = 128
-_CDN_ALLOW_HOSTS = ("*.bilivideo.com", "*.akamaized.net")
-_CDN_ALLOW_HOSTS_SUFFIXES = (".bilivideo.com", ".akamaized.net")
+# Bilibili's playurl returns audio on `*.bilivideo.com` and on a few Akamai mirrors (the only Akamai host seen
+# in playurl is `upos-hz-mirrorakam.akamaized.net`); do not allow the whole `*.akamaized.net` suffix.
+_CDN_ALLOW_HOSTS = (
+    "*.bilivideo.com",
+    "upos-hz-mirrorakam.akamaized.net",
+    "upos-sz-mirrorakam.akamaized.net",
+)
+_CDN_ALLOW_HOST_SUFFIXES = (".bilivideo.com",)
+_CDN_ALLOW_EXACT_HOSTS = frozenset({"upos-hz-mirrorakam.akamaized.net", "upos-sz-mirrorakam.akamaized.net"})
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 _COOKIE_SECRET_RE = re.compile(r"(?i)(?:buvid3|b_nut|buvid4|sessdata|bili_jct|dedeuserid)\s*=\s*[^;\s]+")
 
@@ -139,6 +146,24 @@ class _BiliLogger:
         log.error("yt-dlp bilibili: %s", redact_secrets(msg))
 
 
+async def _stop_process(proc: asyncio.subprocess.Process) -> None:
+    """Terminate a subprocess and wait until it is really gone (no writer outliving the cancelled fetch)."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), 2.0)
+    except TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+
+
 async def _extract_audio(raw: Path, out: Path, audio_format: str) -> None:
     """Remux AAC from DASH `.m4s` into `.m4a` (or transcode to mp3 when configured)."""
     if audio_format == "mp3":
@@ -146,14 +171,21 @@ async def _extract_audio(raw: Path, out: Path, audio_format: str) -> None:
     else:
         args = ["ffmpeg", "-y", "-v", "error", "-i", str(raw), "-vn", "-c:a", "copy", str(out)]
     proc = await asyncio.create_subprocess_exec(*args, stdout=DEVNULL, stderr=PIPE)
-    _, _err = await proc.communicate()
+    try:
+        await proc.communicate()
+    except BaseException:
+        await _stop_process(proc)
+        await asyncio.to_thread(out.unlink, True)
+        raise
     if proc.returncode != 0:
+        await asyncio.to_thread(out.unlink, True)
         raise ProviderError("Bilibili: не удалось подготовить аудиофайл")
 
     def valid_output() -> bool:
         return out.is_file() and out.stat().st_size > 0
 
     if not await asyncio.to_thread(valid_output):
+        await asyncio.to_thread(out.unlink, True)
         raise ProviderError("Bilibili: не удалось подготовить аудиофайл")
 
 
@@ -540,7 +572,9 @@ class BilibiliProvider:
         if parts.scheme != "https" or parts.username is not None or parts.password is not None:
             return False
         host = (parts.hostname or "").lower().rstrip(".")
-        return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _CDN_ALLOW_HOSTS_SUFFIXES)
+        if host in _CDN_ALLOW_EXACT_HOSTS:
+            return True
+        return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _CDN_ALLOW_HOST_SUFFIXES)
 
     async def _api_json(self, url: str, params: dict[str, str]) -> dict[str, Any]:
         for attempt in range(2):
@@ -820,10 +854,14 @@ class BilibiliProvider:
             # answers 412 (risk-control/cache), retry once with fresher cookies and a harmless cache-bypassing
             # query on the same page.
             for attempt, target in enumerate((url, f"{url}?spm_id_from=333.1007")):
+                if cancelled.is_set():
+                    raise DownloadCancelled("cancelled")
                 opts["http_headers"] = {"User-Agent": BROWSER_UA, "Referer": REFERER, "Cookie": self._cookie}
                 try:
                     with yt_dlp.YoutubeDL(cast(Any, opts)) as ydl:
                         info = ydl.extract_info(target, download=False, process=False)
+                        if cancelled.is_set():
+                            raise DownloadCancelled("cancelled")
                         info = ydl.process_ie_result(cast(Any, info), download=True)
                     break
                 except (DownloadError, ExtractorError) as e:
@@ -872,33 +910,83 @@ class BilibiliProvider:
                 await asyncio.to_thread(cleanup)
                 raise ProviderError("Bilibili: не удалось скачать видео") from e
 
+        async def join_thread() -> asyncio.CancelledError | None:
+            """Wait until the yt-dlp worker thread has really finished (without blocking the event loop), even if
+            the caller is cancelled meanwhile, so cleanup never races with a still-writing thread."""
+            join_fut = asyncio.ensure_future(asyncio.to_thread(thread.join))
+            pending: asyncio.CancelledError | None = None
+            while not join_fut.done():
+                try:
+                    await asyncio.shield(join_fut)
+                except asyncio.CancelledError as e:
+                    pending = pending or e
+            return pending
+
+        def start_download() -> tuple[threading.Thread, asyncio.Future[Path]]:
+            fut: asyncio.Future[Path] = loop.create_future()
+
+            def settle_result(res: Path) -> None:
+                if not fut.done():
+                    fut.set_result(res)
+
+            def settle_exc(exc: BaseException) -> None:
+                if not fut.done():
+                    fut.set_exception(exc)
+
+            def worker() -> None:
+                try:
+                    res = download()
+                except BaseException as e:
+                    try:
+                        loop.call_soon_threadsafe(settle_exc, e)
+                    except RuntimeError:
+                        pass
+                else:
+                    try:
+                        loop.call_soon_threadsafe(settle_result, res)
+                    except RuntimeError:
+                        pass
+
+            t = threading.Thread(target=worker, name=f"bilibili-ytdlp-{safe_bv}", daemon=False)
+            t.start()
+            return t, fut
+
+        thread, fut = start_download()
+        path: Path | None = None
+        pending_cancel: asyncio.CancelledError | None = None
+        error: BaseException | None = None
         try:
-            path = await asyncio.wait_for(asyncio.to_thread(download), timeout=self.cfg.download_timeout_s)
+            path = await asyncio.wait_for(asyncio.shield(fut), timeout=self.cfg.download_timeout_s)
         except TimeoutError:
             cancelled.set()
-            await asyncio.to_thread(cleanup)
-            raise ProviderError("Bilibili: превышено время ожидания загрузки") from None
-        except asyncio.CancelledError:
+            error = ProviderError("Bilibili: превышено время ожидания загрузки")
+        except asyncio.CancelledError as e:
             cancelled.set()
+            pending_cancel = e
+        except BaseException as e:
+            error = e
+        if path is not None:
+            pending_cancel = await join_thread() or pending_cancel
+            if pending_cancel is not None:
+                await asyncio.to_thread(cleanup)
+                raise pending_cancel
+        else:
+            pending_cancel = await join_thread() or pending_cancel
+            if fut.done() and not fut.cancelled():
+                fut.exception()  # consume a possible worker exception after timeout/cancel
             await asyncio.to_thread(cleanup)
-            raise
-        except ProviderError:
-            await asyncio.to_thread(cleanup)
-            raise
-        except DownloadCancelled as e:
-            await asyncio.to_thread(cleanup)
-            raise ProviderError("Загрузка Bilibili отменена") from e
-        except (DownloadError, ExtractorError, _RetryFallback) as e:
-            log.warning(
-                "bilibili yt-dlp failed for %s, trying playurl fallback: %s",
-                safe_bv,
-                redact_secrets(str(e)),
-            )
-            await asyncio.to_thread(cleanup)
-            path = await fallback()
-        except Exception as e:
-            log.warning("bilibili yt-dlp fetch failed for %s: %s", safe_bv, redact_secrets(str(e)))
-            await asyncio.to_thread(cleanup)
+            if pending_cancel is not None:
+                raise pending_cancel
+            if isinstance(error, ProviderError):
+                raise error
+            if isinstance(error, DownloadCancelled):
+                raise ProviderError("Загрузка Bilibili отменена") from error
+            if error is not None:
+                log.warning(
+                    "bilibili yt-dlp failed for %s, trying playurl fallback: %s",
+                    safe_bv,
+                    redact_secrets(str(error)),
+                )
             path = await fallback()
 
         resolved = path.resolve()

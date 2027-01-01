@@ -57,8 +57,8 @@ class Services:
                 settings.slskd_url, settings.slskd_api_key, settings.slskd_download_dir, cfg.soulseek
             )
         if cfg.bilibili.enabled:
-            # download-only source (streams=False): in `sources` it is placed after the streaming providers;
-            # listening also tries it as an extra download-only fallback when enabled
+            # opt-in download-only source (streams=False): it takes part in downloads/listening only when listed
+            # in `sources` or `sources.download_fallback`, and only after all streaming sources fail
             self.providers["bilibili"] = BilibiliProvider(cfg.bilibili)
         self.deezer = DeezerClient(cfg.catalog)
         self.hitmoz_catalog = HitmozCatalog(hitmoz)

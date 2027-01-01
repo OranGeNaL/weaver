@@ -248,7 +248,7 @@ async def test_russian_track_takes_soundcloud_uploaded_before_the_cutoff_over_yo
         client=up,
         streams=False,
     )
-    yt = FakeProvider("ytdlp", [cand("yt", "https://cdn.test/good.mp3", provider="ytdlp")], client=up)
+    yt = FakeProvider("ytdlp", [], client=up)  # streaming is empty, so download-only SoundCloud is tried
     svc.providers.update(soundcloud=sc, ytdlp=yt)
     r = await env["client"].get("/api/listen", params={"ref": "dz:100"})
     assert r.status_code == 200, r.text
@@ -278,9 +278,9 @@ async def test_pick_outranked_by_a_new_source_order_is_picked_again(env, picked)
     )
     svc.providers["soundcloud"] = sc
     r = await c.get("/api/listen", params={"ref": "dz:100"})
-    # a hitmoz pick still comes first; a YouTube one gives way to SoundCloud, which was not asked then
-    assert r.json()["provider"] == ("hitmoz" if picked == "hitmoz" else "soundcloud")
-    assert sc.searched == (0 if picked == "hitmoz" else 1)
+    # SoundCloud is download-only: it never outranks a streaming source, so both remembered picks stay
+    assert r.json()["provider"] == ("hitmoz" if picked == "hitmoz" else "ytdlp")
+    assert sc.searched == 0
 
 
 async def test_youtube_pick_gives_way_when_hitmoz_moves_ahead(env):
@@ -505,8 +505,11 @@ async def test_cached_preview_is_re_evaluated_when_a_download_only_source_appear
     await listen.reset()
 
     # a new download-only provider changed the source list: the old preview is re-evaluated
+    from app.config import get_settings
+
     bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
     svc.providers["bilibili"] = bili
+    get_settings().cfg.sources.download_fallback = ["soundcloud", "bilibili"]
     r = await c.get("/api/listen", params={"ref": "dz:100"})
     assert r.status_code == 200, r.text
     assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
@@ -953,11 +956,13 @@ async def test_listen_needs_login(env):
 
 async def test_download_only_fallback_downloads_and_streams_local_copy(env):
     from app import listen
+    from app.config import get_settings
     from app.providers.base import Candidate
     from app.services import svc
 
     c, hm, fm = env["client"], env["hm"], env["fm"]
     hm.cands, fm.cands = [], []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     bili = FakeProvider(
         "bilibili",
         [
@@ -1004,11 +1009,13 @@ async def test_download_only_fallback_downloads_and_streams_local_copy(env):
 
 
 async def test_download_only_failure_falls_back_to_preview_then_full_gets_503(env):
+    from app.config import get_settings
     from app.providers.base import ProviderError
     from app.services import svc
 
     c = env["client"]
     env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     bili = FakeProvider("bilibili", [cand("BV1f3ph61EZA", "", provider="bilibili")], streams=False)
 
     async def broken(c_, dest_dir, on_progress=None):
@@ -1027,11 +1034,13 @@ async def test_download_only_failure_falls_back_to_preview_then_full_gets_503(en
 
 
 async def test_download_only_without_preview_returns_502_or_404(env):
+    from app.config import get_settings
     from app.providers.base import ProviderError
     from app.services import svc
 
     c = env["client"]
     env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     set_deezer(FakeDeezer(preview=None))
     bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
 
@@ -1050,10 +1059,12 @@ async def test_download_only_without_preview_returns_502_or_404(env):
 
 async def test_download_only_foreground_timeout_does_not_block(env, monkeypatch):
     from app import listen
+    from app.config import get_settings
     from app.services import svc
 
     c = env["client"]
     env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     started, release = asyncio.Event(), asyncio.Event()
 
     async def slow(c_, dest_dir, on_progress=None):
@@ -1081,10 +1092,12 @@ async def test_download_only_foreground_timeout_does_not_block(env, monkeypatch)
 
 async def test_slow_download_only_prefetch_is_bounded_and_foreground_joins(env, monkeypatch):
     from app import listen
+    from app.config import get_settings
     from app.services import svc
 
     c = env["client"]
     env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     started, release = asyncio.Event(), asyncio.Event()
     calls = [0]
 
@@ -1147,6 +1160,7 @@ async def test_download_only_choice_is_re_evaluated_when_order_changes(env):
 
     c = env["client"]
     env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
     bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
     svc.providers["bilibili"] = bili
     assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["provider"] == "bilibili"
@@ -1192,4 +1206,237 @@ async def test_search_providers_shows_bilibili_and_file_ref_plays_local_copy(env
     r = await c.get(r.json()["stream_url"], headers={"Range": "bytes=0-9"})
     assert r.status_code == 206 and r.content == AUDIO[:10]
     assert bili.fetched == 1
+    await listen.reset()
+
+
+async def test_bilibili_is_not_listened_to_unless_listed_in_sources(env):
+    """Opt-in source: registered/enabled Bilibili outside sources is never queried as an extra fallback."""
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    svc.providers["bilibili"] = bili
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview"
+    assert bili.searched == 0 and bili.fetched == 0
+
+
+@pytest.mark.parametrize("bili_first", [True, False])
+async def test_streaming_wins_over_download_only_any_source_order(env, bili_first):
+    from app import listen
+    from app.config import get_settings
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    sources = ["bilibili", "hitmoz", "hitmos_fm"] if bili_first else ["hitmoz", "hitmos_fm", "bilibili"]
+    get_settings().cfg.sources.ru = sources
+    hm.cands = [cand("1", "https://cdn.test/good.mp3")]
+    fm.cands = []
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    svc.providers["bilibili"] = bili
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "hitmoz"
+    assert bili.searched == 0 and bili.fetched == 0
+
+    # probe/background path orders the same way: streaming is opened first, download-only is untouched
+    await listen.reset()
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.json()["provider"] == "hitmoz"
+    assert bili.searched == 0
+    await listen.reset()
+
+
+@pytest.mark.parametrize("bili_first", [True, False])
+async def test_download_only_queried_only_after_streaming_fails(env, bili_first):
+    from app import listen
+    from app.config import get_settings
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    get_settings().cfg.sources.ru = (
+        ["bilibili", "hitmoz", "hitmos_fm"] if bili_first else ["hitmoz", "hitmos_fm", "bilibili"]
+    )
+    hm.cands = fm.cands = []
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    svc.providers["bilibili"] = bili
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    assert hm.searched == 1 and fm.searched == 1 and bili.searched == 1 and bili.fetched == 1
+    await listen.reset()
+
+
+async def test_background_transient_preview_is_promoted_when_download_finishes(env, monkeypatch):
+    from app import listen
+    from app.config import get_settings
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    hm.cands = fm.cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = [0]
+
+    async def slow(c_, dest_dir, on_progress=None):
+        calls[0] += 1
+        started.set()
+        await release.wait()
+        out = Path(dest_dir) / "bilibili_BV1sKpg6bEyJ.mp3"
+        out.write_bytes(AUDIO)
+        return out
+
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    bili.fetch = slow  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_FOREGROUND_S", 0.05)
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview"
+    assert listen._choices["dz:100"].transient
+    await asyncio.wait_for(started.wait(), 1)
+    release.set()
+    await settled(lambda: not listen._fetching)
+
+    # background download finished: the transient preview was replaced by the local full pick
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    assert bili.searched == 1 and calls[0] == 1
+    r = await c.get(r.json()["stream_url"], headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == AUDIO[:10]
+    assert calls[0] == 1
+    await listen.reset()
+
+
+async def test_background_failed_download_invalidates_transient_preview(env, monkeypatch):
+    from app import listen
+    from app.config import get_settings
+    from app.providers.base import ProviderError
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    hm.cands = fm.cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = [0]
+
+    async def broken(c_, dest_dir, on_progress=None):
+        calls[0] += 1
+        started.set()
+        await release.wait()
+        raise ProviderError("загрузка не удалась")
+
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    bili.fetch = broken  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_FOREGROUND_S", 0.05)
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview"
+    assert listen._choices["dz:100"].transient
+    await asyncio.wait_for(started.wait(), 1)
+    release.set()
+    await settled(lambda: not listen._fetching)
+    assert "dz:100" not in listen._choices  # stale transient preview dropped
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview"
+    assert calls[0] == 2 and bili.searched == 2  # re-evaluated/retried, not stuck on the old preview
+    await listen.reset()
+
+
+async def test_local_cache_is_keyed_by_candidate_and_never_reuses_partial_file(env):
+    from app import listen
+    from app.providers.base import ProviderError
+    from app.services import svc
+
+    a = cand("cand-a", "", provider="bilibili")
+    b = cand("cand-b", "", provider="bilibili")
+
+    bili = FakeProvider("bilibili", [a, b], streams=False)
+    written: list[str] = []
+
+    async def fetch(cand_, dest_dir, on_progress=None):
+        written.append(cand_.provider_id)
+        out = Path(dest_dir) / f"bilibili_{cand_.provider_id}.mp3"
+        out.write_bytes(cand_.provider_id.encode() * 16)
+        if on_progress:
+            on_progress(1.0)
+        return out
+
+    bili.fetch = fetch  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+
+    pa = await listen._fetch_local("dz:100", a)
+    assert pa.read_bytes() == b"cand-a" * 16
+    assert written == ["cand-a"]
+
+    # another candidate of the same ref gets its own file; the old candidate's folder is pruned
+    pb = await listen._fetch_local("dz:100", b)
+    assert pb.read_bytes() == b"cand-b" * 16 and pb != pa and written == ["cand-a", "cand-b"]
+    assert not pa.exists()
+
+    # a failed/partial fetch leaves no ready local copy and is retried on the next call
+    async def broken(cand_, dest_dir, on_progress=None):
+        written.append(f"broken:{cand_.provider_id}")
+        (Path(dest_dir) / f"bilibili_{cand_.provider_id}.mp3").write_bytes(b"partial")
+        raise ProviderError("обрыв")
+
+    bili.fetch = broken  # type: ignore[method-assign]
+    with pytest.raises(listen.ListenError):
+        await listen._fetch_local("dz:101", a)
+    with pytest.raises(listen.ListenError):
+        await listen._fetch_local("dz:101", a)
+    assert written[-2:] == ["broken:cand-a", "broken:cand-a"]
+
+    # an unmarked folder with a leftover partial file is not reused either
+    from app.config import get_settings
+
+    root = get_settings().data_dir / "cache" / listen.LOCAL_DIR
+    dest = root / listen._local_name("dz:102", a)
+    dest.mkdir(parents=True)
+    (dest / "partial.mp3").write_bytes(b"partial-bytes")
+    bili.fetch = fetch  # type: ignore[method-assign]
+    p = await listen._fetch_local("dz:102", a)
+    assert p.read_bytes() == b"cand-a" * 16
+    await listen.reset()
+
+
+async def test_background_probe_transient_preview_promoted_after_download(env, monkeypatch):
+    from app import listen
+    from app.config import get_settings
+    from app.services import svc
+
+    env["hm"].cands = env["fm"].cands = []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = [0]
+
+    async def slow(c_, dest_dir, on_progress=None):
+        calls[0] += 1
+        started.set()
+        await release.wait()
+        out = Path(dest_dir) / "bilibili_BV1sKpg6bEyJ.mp3"
+        out.write_bytes(AUDIO)
+        return out
+
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    bili.fetch = slow  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_AHEAD_S", 0.05)
+
+    first = await listen.choose("dz:100", background=True)
+    assert first.kind == "preview" and first.transient
+    await asyncio.wait_for(started.wait(), 1)
+    release.set()
+    await settled(lambda: not listen._fetching)
+
+    second = await listen.choose("dz:100")
+    assert second.kind == "full" and second.local is not None and second.local.is_file()
+    assert second.candidate is not None and second.candidate.provider == "bilibili"
+    assert calls[0] == 1 and bili.fetched == 0
     await listen.reset()

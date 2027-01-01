@@ -4,11 +4,12 @@ sources:
   # Order of providers for downloads and listening. "ru" is used when artist/title contains Cyrillic, the user asked
   # for ru, or the release is a CIS one. Official YouTube Music copies of Russian tracks are often edited since the
   # 2026 law, so for them YouTube comes last: SoundCloud and re-uploads by small channels go first.
-  # Bilibili is download-only and stays at the end: streaming sources keep their relative order; it is tried
-  # only as fallback. Bilibili hosts unofficial user re-uploads: enable only if you accept the ToS/legal risk.
-  ru: [hitmoz, hitmos_fm, soundcloud, yt_reupload, ytdlp, bilibili]
+  # Bilibili is opt-in and download-only: it works only after `bilibili.enabled: true` AND adding `bilibili` to a
+  # list here (e.g. at the end of `ru`/`default` or to `download_fallback`). It is always tried only after all
+  # streaming sources fail. Bilibili hosts unofficial user re-uploads: enable only if you accept the ToS/legal risk.
+  ru: [hitmoz, hitmos_fm, soundcloud, yt_reupload, ytdlp]
   # hitmoz first: a YouTube file opens only after the ad before the video (seconds of waiting)
-  default: [hitmoz, ytdlp, bilibili]
+  default: [hitmoz, ytdlp]
   # A source's files uploaded on or after the date aren't taken by downloads and listening (the Files tab shows them).
   uploaded_before: {soundcloud: 2026-05-01}
   # Full-file fallback after regular sources fail (e.g. YouTube asks to sign in). Downloads and playback;
@@ -42,12 +43,15 @@ soulseek:
   transfer_timeout_s: 90  # includes the peer's queue
   parallel_transfers: 3
 
-# Bilibili: free unofficial source (user re-uploads, not an official catalog). Download-only (`streams=false`):
-# search goes through api.bilibili.com with the egress allowlist, and yt-dlp downloads audio to the local cache
-# for listening / to staging for downloads. WARNING: Bilibili re-uploads may violate copyright/ToS; legal risk is
-# yours, enable only if acceptable. `enabled: false` removes the provider completely.
+# Bilibili: free unofficial source (user re-uploads, not an official catalog). Opt-in and off by default.
+# Download-only (`streams=false`): search goes through api.bilibili.com with the egress allowlist, and yt-dlp
+# downloads audio to the local cache for listening / to staging for downloads. To use it: set `enabled: true`
+# below AND add `bilibili` to `sources` (e.g. `sources.ru`/`sources.default` at the end, or
+# `sources.download_fallback`); it is then tried only after all streaming sources fail. WARNING: Bilibili
+# re-uploads may violate copyright/ToS; legal risk is yours, enable only if acceptable. `enabled: false`
+# removes the provider completely.
 bilibili:
-  enabled: true
+  enabled: false
   # allowlist for the search API/page hosts; yt-dlp is always given only https://www.bilibili.com/video/{BV}
   domains: [api.bilibili.com, www.bilibili.com]
   rate_per_sec: 1.0

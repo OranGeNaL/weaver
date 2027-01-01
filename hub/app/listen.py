@@ -38,6 +38,7 @@ import logging
 import os
 import shutil
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -99,6 +100,7 @@ LOCAL_MEDIA_TYPES = {
     ".flac": "audio/flac",
 }
 COPY_NAME = "stream"  # a server copy, in the folder of its ref under LOCAL_DIR
+READY_MARKER = ".ready"  # a local copy is complete and may be reused only when this marker is present
 COPY_CHUNK = 64 * 1024  # what a stream reads from a server copy at once
 COPY_RESUMES = 4  # a dropped upstream connection is resumed this many times in a row (with no progress between)
 # A request this far past what a server copy has waits for it; a seek farther ahead goes to the upstream itself
@@ -204,6 +206,7 @@ _wanted: dict[int, list[str]] = {}  # user id -> refs on their screen still to p
 _wake: asyncio.Event | None = None
 _workers: list[asyncio.Task] = []
 _tasks: set[asyncio.Task] = set()  # fire-and-forget work (kept referenced until done)
+_fetch_staging: set[str] = set()  # staging folder names of local copies being downloaded
 _http: httpx.AsyncClient | None = None  # Deezer preview CDN
 # Audio is proxied over HTTP/1.1: on a shared HTTP/2 connection a stream the player abandons (track switch, seek)
 # leaves its unread data counted against the connection window, and after a couple of them the next stream gets
@@ -682,6 +685,7 @@ async def reset() -> None:
     _tasks.clear()
     _inflight.clear()
     _fetching.clear()
+    _fetch_staging.clear()
     _copies.clear()
     _choices.clear()
     _missed.clear()
@@ -901,53 +905,58 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
         return None
 
     async def search_in_order(providers: list) -> Choice | None:
-        tasks = [(p, asyncio.create_task(_search(ref, p, pq, trouble))) for p in providers]
+        """Streaming providers in parallel, first in source order wins. Download-only providers (if any are
+        passed) are never queried at the same time: they are asked sequentially only after streaming is empty."""
+        streaming = [p for p in providers if not _is_download_only(p)]
+        download_only = [p for p in providers if _is_download_only(p)]
+        tasks = [(p, asyncio.create_task(_search(ref, p, pq, trouble))) for p in streaming]
         try:
-            for p, task in tasks:
+            for _p, task in tasks:
                 cands = await task
-                if not cands:
-                    continue
-                if not _is_download_only(p):
+                if cands:
                     return full(cands)
-                if choice := await accept_download_only(p, cands):
-                    return choice
-            return None
         finally:
             for _, task in tasks:
                 if not task.done():
                     task.cancel()
+        for p in download_only:
+            if cands := await _search(ref, p, pq, trouble, timeout_s=DOWNLOAD_ONLY_SEARCH_TIMEOUT_S):
+                if choice := await accept_download_only(p, cands):
+                    return choice
+        return None
 
     regular_names = {p.name for p in regular}
     fallback = [p for p in configured if p.name not in regular_names]
     extra = _extra_download_only(configured)
+    # Stage 1: streaming providers only, in source order (regular sources, then non-download-only fallbacks).
+    # Stage 2: download-only providers (configured from `sources`/`download_fallback`, then extra Soulseek) are
+    # queried sequentially only when streaming found nothing usable — they can never jump ahead of streaming.
+    streaming_all = [p for p in [*regular, *fallback] if not _is_download_only(p)]
+    download_only_all = [*[p for p in configured if _is_download_only(p)], *extra]
     if probe:
-        for p in [*configured, *extra]:
+        for p in streaming_all:
             if cands := await _search(
                 ref,
                 p,
                 pq,
                 trouble,
-                timeout_s=(
-                    DOWNLOAD_ONLY_SEARCH_TIMEOUT_S
-                    if _is_download_only(p)
-                    else FALLBACK_TIMEOUT_S
-                    if p.name not in regular_names
-                    else None
-                ),
+                timeout_s=(FALLBACK_TIMEOUT_S if p.name not in regular_names else None),
             ):
                 if choice := await try_provider(p, cands, open_stream=True):
                     return choice
+        for p in download_only_all:
+            if cands := await _search(ref, p, pq, trouble, timeout_s=DOWNLOAD_ONLY_SEARCH_TIMEOUT_S):
+                if choice := await try_provider(p, cands, open_stream=True):
+                    return choice
     else:
-        if choice := await search_in_order(regular):
+        if choice := await search_in_order([p for p in regular if not _is_download_only(p)]):
             return choice
-        for p in [*fallback, *extra]:
-            if cands := await _search(
-                ref,
-                p,
-                pq,
-                trouble,
-                timeout_s=(DOWNLOAD_ONLY_SEARCH_TIMEOUT_S if _is_download_only(p) else FALLBACK_TIMEOUT_S),
-            ):
+        for p in [p for p in fallback if not _is_download_only(p)]:
+            if cands := await _search(ref, p, pq, trouble, timeout_s=FALLBACK_TIMEOUT_S):
+                if choice := await try_provider(p, cands, open_stream=False):
+                    return choice
+        for p in download_only_all:
+            if cands := await _search(ref, p, pq, trouble, timeout_s=DOWNLOAD_ONLY_SEARCH_TIMEOUT_S):
                 if choice := await try_provider(p, cands, open_stream=False):
                     return choice
 
@@ -990,20 +999,23 @@ def _is_download_only(p) -> bool:
 
 
 def _extra_download_only(configured: list) -> list:
-    """Enabled download-only providers not listed in `sources` (Soulseek, extra Bilibili...), Soulseek last."""
+    """Extra download-only providers not listed in `sources`/`download_fallback`: only Soulseek (enabled by its
+    account and gated by `health()`). Bilibili is strictly opt-in through `sources`/`download_fallback`."""
     names = {p.name for p in configured}
-    extra: list = []
-    soulseek: list = []
-    for name, p in svc.providers.items():
-        if name in names or not _is_download_only(p):
-            continue
-        (soulseek if name == "soulseek" else extra).append(p)
-    return [*extra, *soulseek]
+    p = svc.providers.get("soulseek")
+    if p is None or "soulseek" in names or not _is_download_only(p):
+        return []
+    return [p]
 
 
 def _listen_order(pq: TrackQuery) -> list:
+    """Effective evaluation order: streaming providers in `sources`/`download_fallback` order first, then
+    download-only providers (configured + extra Soulseek)."""
     configured = svc.provider_order(pq, for_download=True)
-    return [*configured, *_extra_download_only(configured)]
+    extra = _extra_download_only(configured)
+    streaming = [p for p in configured if not _is_download_only(p)]
+    download_only = [p for p in configured if _is_download_only(p)]
+    return [*streaming, *download_only, *extra]
 
 
 def _download_budget() -> float:
@@ -1069,16 +1081,22 @@ async def _search(
 
 
 async def _search_all(ref: str, providers: list, pq: TrackQuery, trouble: list[str]) -> list[Candidate]:
-    """All sources at once; the first in source order that has the track wins (the rest are cancelled)."""
-    tasks = [asyncio.create_task(_search(ref, p, pq, trouble)) for p in providers]
+    """Streaming sources in parallel first (first in source order wins); download-only sources are asked
+    sequentially only when no streaming source has a candidate."""
+    streaming = [p for p in providers if not _is_download_only(p)]
+    download_only = [p for p in providers if _is_download_only(p)]
+    tasks = [asyncio.create_task(_search(ref, p, pq, trouble)) for p in streaming]
     try:
         for t in tasks:
             if cands := await t:
                 return cands
-        return []
     finally:
         for t in tasks:
             t.cancel()
+    for p in download_only:
+        if cands := await _search(ref, p, pq, trouble):
+            return cands
+    return []
 
 
 async def _resolve_hitmoz(ref: str, id_: str, probe: bool) -> Choice:
@@ -1253,10 +1271,19 @@ async def _predownload(c: Choice, *, timeout_s: float | None = None, deadline: f
         _fetching[c.ref] = job
 
         def done(t: asyncio.Task, _ref: str = c.ref, _job: _Job = job) -> None:
-            if _fetching.get(_ref) is _job:
+            current = _fetching.get(_ref)
+            if current is _job:
                 _fetching.pop(_ref, None)
-            if not t.cancelled():
-                t.exception()  # retrieved here: nobody may be awaiting it any more
+            if current is not _job:
+                return  # superseded by a newer download/choice; do not touch the fresh pick
+            if t.cancelled():
+                _drop_transient_preview(_ref)
+                return
+            exc = t.exception()  # retrieved here: nobody may be awaiting it any more
+            if exc is not None:
+                _drop_transient_preview(_ref)
+                return
+            _promote_transient_preview(_ref, _job, t.result())
 
         job.task.add_done_callback(done)
     elif not in_background():
@@ -1278,43 +1305,139 @@ async def _predownload(c: Choice, *, timeout_s: float | None = None, deadline: f
     return local
 
 
+def _promote_transient_preview(ref: str, job: _Job, path: Path) -> None:
+    """A background download finished after its preview was returned: turn that transient preview into the full
+    local pick, unless a newer pick was stored meanwhile."""
+    cur = _choices.get(ref)
+    if cur is None or cur.kind != "preview" or not cur.transient or job.cand is None:
+        return
+    if not path.is_file():
+        return
+    cand = job.cand
+    _choices[ref] = Choice(
+        ref,
+        "full",
+        cur.artist,
+        cur.title,
+        cur.duration_s or cand.duration_s,
+        candidate=cand,
+        query=cur.query,
+        pquery=cur.pquery,
+        local=path,
+        verified=bool(cand.enriched),
+    )
+
+
+def _drop_transient_preview(ref: str) -> None:
+    """A background download failed/was cancelled: forget its transient preview so the next request re-evaluates
+    instead of serving a stale preview, without touching a fresher pick of another source."""
+    cur = _choices.get(ref)
+    if cur is not None and cur.kind == "preview" and cur.transient:
+        _choices.pop(ref, None)
+
+
 async def _fetch_local(ref: str, cand: Candidate) -> Path:
     provider = svc.providers.get(cand.provider)
     if provider is None:
         raise ListenError(404, "Источник отключён")
     t0 = time.monotonic()
     root = get_settings().data_dir / "cache" / LOCAL_DIR
-    await asyncio.to_thread(prune_local, root, _busy_dirs() - {_local_name(ref)})
-    dest = root / _local_name(ref)
-    if dest.is_dir():
-        existing = [
-            p
-            for p in dest.iterdir()
-            if p.is_file()
-            and not p.is_symlink()
-            and p.suffix.lower() in LOCAL_MEDIA_TYPES
-            and not p.name.endswith(".part")
-            and p.stat().st_size > 0
-        ]
-        if existing:
-            path = max(existing, key=lambda p: p.stat().st_mtime)
-            await asyncio.to_thread(os.utime, path)  # in use: pruned last
-            return path
+    key = _local_name(ref, cand)
+    dest = root / key
+    staging_name = f".{key}-{uuid.uuid4().hex[:10]}.part"
+    staging = root / staging_name
+    _fetch_staging.add(staging_name)
     try:
-        await asyncio.to_thread(dest.mkdir, parents=True, exist_ok=True)
-        path = await provider.fetch(cand, dest)
+        await asyncio.to_thread(prune_local, root, _busy_dirs())
+        if dest.is_dir():
+            existing = await asyncio.to_thread(_ready_local_file, dest)
+            if existing is not None:
+                await asyncio.to_thread(os.utime, existing)  # in use: pruned last
+                return existing
+            await asyncio.to_thread(shutil.rmtree, dest, True)
+        await asyncio.to_thread(_prune_old_candidate_dirs, root, ref, key, _busy_dirs())
+        await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=True)
+        path = await provider.fetch(cand, staging)
+        final = await asyncio.to_thread(_publish_local, staging, dest, path, cand.provider)
     except asyncio.CancelledError:
-        await asyncio.to_thread(shutil.rmtree, dest, True)
+        await asyncio.to_thread(shutil.rmtree, staging, True)
+        raise
+    except ListenError:
+        await asyncio.to_thread(shutil.rmtree, staging, True)
         raise
     except Exception as e:
-        await asyncio.to_thread(shutil.rmtree, dest, True)
+        await asyncio.to_thread(shutil.rmtree, staging, True)
         raise ListenError(502, f"{cand.provider}: {e}") from e
-    log.info("listen %s: local copy %s (%.1f s)", ref, path.name, time.monotonic() - t0)
-    return path
+    finally:
+        _fetch_staging.discard(staging_name)
+    log.info("listen %s: local copy %s (%.1f s)", ref, final.name, time.monotonic() - t0)
+    return final
 
 
-def _local_name(ref: str) -> str:
-    return hashlib.sha256(ref.encode()).hexdigest()[:16]
+def _publish_local(staging: Path, dest: Path, path: Path, provider: str) -> Path:
+    """Validate the fetched file and atomically publish the staging folder as the ready local copy."""
+    resolved = Path(path).resolve()
+    stage_resolved = staging.resolve()
+    if not resolved.is_relative_to(stage_resolved) or not resolved.is_file():
+        raise ListenError(502, f"{provider}: файл не найден после загрузки")
+    if resolved.stat().st_size <= 0:
+        raise ListenError(502, f"{provider}: пустой файл")
+    rel = resolved.relative_to(stage_resolved)
+    (staging / READY_MARKER).write_text("")
+    if dest.exists():
+        try:
+            shutil.rmtree(dest, True)
+        except OSError:
+            pass
+    os.replace(staging, dest)
+    final = dest / rel
+    if not final.is_file():
+        try:
+            shutil.rmtree(dest, True)
+        except OSError:
+            pass
+        raise ListenError(502, f"{provider}: файл не найден после загрузки")
+    return final
+
+
+def _ready_local_file(dest: Path) -> Path | None:
+    """A complete local copy in `dest`: only final folders with the ready marker are reused (never a partial
+    file of an interrupted or foreign candidate)."""
+    if not (dest / READY_MARKER).is_file():
+        return None
+    existing = [
+        p
+        for p in dest.iterdir()
+        if p.is_file()
+        and not p.is_symlink()
+        and p.suffix.lower() in LOCAL_MEDIA_TYPES
+        and not p.name.endswith(".part")
+        and p.stat().st_size > 0
+    ]
+    return max(existing, key=lambda p: p.stat().st_mtime) if existing else None
+
+
+def _prune_old_candidate_dirs(root: Path, ref: str, keep: str, busy: set[str]) -> None:
+    """Drop local folders of other candidates of this same ref (the pick moved to another file)."""
+    prefix = _local_name(ref) + "-"
+    if not root.is_dir():
+        return
+    for d in root.iterdir():
+        if d.is_dir() and d.name != keep and d.name.startswith(prefix) and d.name not in busy:
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                continue
+
+
+def _local_name(ref: str, cand: Candidate | None = None) -> str:
+    """Cache folder name: for a catalog pick keyed by ref; for a download-only local copy additionally keyed by
+    the candidate identity (provider + provider_id), so another candidate never reuses its file."""
+    ref_hash = hashlib.sha256(ref.encode()).hexdigest()[:12]
+    if cand is None:
+        return ref_hash
+    cand_hash = hashlib.sha256(f"{cand.provider}:{cand.provider_id}".encode()).hexdigest()[:12]
+    return f"{ref_hash}-{cand_hash}"
 
 
 def prune_local(root: Path, busy: set[str], now: float | None = None) -> None:
@@ -1401,7 +1524,9 @@ async def _yield_to_played(cp: _Copy) -> None:
 
 
 def _busy_dirs() -> set[str]:
-    return {_local_name(r) for r in _fetching} | {cp.path.parent.name for cp in _copies.values() if not cp.settled()}
+    fetching = {_local_name(r, j.cand) for r, j in _fetching.items() if j.cand is not None}
+    copying = {cp.path.parent.name for cp in _copies.values() if not cp.settled()}
+    return fetching | copying | _fetch_staging
 
 
 async def _download_copy(c: Choice, cp: _Copy) -> None:
