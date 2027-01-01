@@ -146,6 +146,7 @@ export interface Candidate {
   score?: number;
   enriched?: boolean;
   extra?: Record<string, unknown>;
+  token?: string | null;
 }
 
 // --- catalog ----------------------------------------------------------------------------------
@@ -447,6 +448,7 @@ export interface DownloadTrackIn {
   version?: string | null;
   catalog_ref?: string | null;
   candidate?: Candidate | null;
+  candidate_token?: string | null;
 }
 
 export interface DownloadIn {
@@ -477,6 +479,7 @@ export interface ListenOut {
   uid?: string | null;
   /** audio with Range support (same session cookie) */
   stream_url: string;
+  candidate_token?: string | null;
 }
 
 export interface DownloadBatchOut {
@@ -705,9 +708,16 @@ export interface ChatIn {
 }
 
 /** What the assistant may not do without a tap: everything else it does itself (`ChatOut.done`). */
-export type ChatAction =
-  | { type: 'delete_playlist'; playlist_id: string; name: string }
-  | { type: 'delete_library_tracks'; track_ids: number[]; titles: string[] };
+export interface ChatAction {
+  type: string;
+  summary?: string;
+  args?: Record<string, unknown>;
+  playlist_id?: string;
+  playlist_ids?: string[];
+  name?: string;
+  track_ids?: number[];
+  titles?: string[];
+}
 
 export interface ChatOut {
   reply: string;

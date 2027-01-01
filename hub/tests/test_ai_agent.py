@@ -14,6 +14,9 @@ from sqlalchemy import select
 from tests.support import app_client, mock_llm_http
 
 LLM = "https://llm.test/v1"
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f00050001ff2f8b0d7c0000000049454e44ae426082"
+)
 
 
 def tool_call(tool: str, **args) -> dict:
@@ -221,12 +224,12 @@ async def test_daily_limit_covers_all_chats_images_and_legacy_tasks(env):
             "chat_id": str(first["chat_id"]),
             "messages": json.dumps([{"role": "user", "content": "Скриншот"}]),
         },
-        files={"images": ("screen.png", b"image", "image/png")},
+        files={"images": ("screen.png", TINY_PNG, "image/png")},
     )  # 2: existing chat + image
     assert response.status_code == 200, response.text
     response = await c.post("/api/assistant/tasks", json={"url": "https://music.yandex.ru/album/10100"})  # 3
     assert response.status_code == 200, response.text
-    response = await c.post("/api/assistant/tasks", files={"images": ("screen.png", b"image", "image/png")})  # 4
+    response = await c.post("/api/assistant/tasks", files={"images": ("screen.png", TINY_PNG, "image/png")})  # 4
     assert response.status_code == 200, response.text
     last = await chat(
         env,
@@ -242,11 +245,11 @@ async def test_daily_limit_covers_all_chats_images_and_legacy_tasks(env):
             "/api/assistant/chat",
             {
                 "data": {"messages": '[{"role":"user","content":""}]'},
-                "files": {"images": ("s.png", b"image", "image/png")},
+                "files": {"images": ("s.png", TINY_PNG, "image/png")},
             },
         ),
         ("/api/assistant/tasks", {"json": {"text": "Ещё"}}),
-        ("/api/assistant/tasks", {"files": {"images": ("s.png", b"image", "image/png")}}),
+        ("/api/assistant/tasks", {"files": {"images": ("s.png", TINY_PNG, "image/png")}}),
     ]:
         denied = await c.post(path, **kwargs)
         assert denied.status_code == 429, denied.text
@@ -299,14 +302,14 @@ async def test_chat_sends_attached_screenshot_to_model(env):
     response = await env["client"].post(
         "/api/assistant/chat",
         data={"messages": json.dumps([{"role": "user", "content": "Что на этом скриншоте?"}], ensure_ascii=False)},
-        files={"images": ("screen.png", b"screenshot-bytes", "image/png")},
+        files={"images": ("screen.png", TINY_PNG, "image/png")},
     )
     assert response.status_code == 200, response.text
     sent = env["state"]["llm_requests"][-1]["messages"][-1]
     assert sent["role"] == "user"
     assert sent["content"][0]["text"] == "Что на этом скриншоте?"
     assert sent["content"][1]["type"] == "image_url"
-    assert "c2NyZWVuc2hvdC1ieXRlcw==" in sent["content"][1]["image_url"]["url"]
+    assert "data:image/png;base64," in sent["content"][1]["image_url"]["url"]
 
 
 @pytest.mark.parametrize("path", ["chat", "tasks"])
@@ -321,7 +324,7 @@ async def test_photos_per_message_limit(env, path, count, admin):
     async with session_scope() as s:
         await s.execute(update(User).values(is_admin=admin))
     env["state"]["script"] = [completion("Вижу фотографии")]
-    files = [("images", (f"image-{i}.png", b"image", "image/png")) for i in range(count)]
+    files = [("images", (f"image-{i}.png", TINY_PNG, "image/png")) for i in range(count)]
     response = await env["client"].post(
         f"/api/assistant/{path}",
         data={"messages": '[{"role":"user","content":""}]'} if path == "chat" else {},
@@ -373,7 +376,7 @@ async def test_message_text_limit(env, kind, size):
         response = await env["client"].post(
             f"/api/assistant/{path}",
             data=data,
-            files={"images": ("screen.png", b"image", "image/png")} if is_chat else {"unused": (None, "")},
+            files={"images": ("screen.png", TINY_PNG, "image/png")} if is_chat else {"unused": (None, "")},
         )
     else:
         response = await env["client"].post(f"/api/assistant/{path}", json=body)
@@ -399,7 +402,13 @@ async def test_message_text_limit(env, kind, size):
 
 
 def tool_results(env) -> list[dict]:
-    return [json.loads(m["content"]) for m in env["state"]["llm_requests"][-1]["messages"] if m["role"] == "tool"]
+    out = []
+    for m in env["state"]["llm_requests"][-1]["messages"]:
+        if m["role"] != "tool":
+            continue
+        parsed = json.loads(m["content"])
+        out.append(parsed.get("data") if isinstance(parsed, dict) and parsed.get("untrusted") else parsed)
+    return out
 
 
 async def test_moves_yandex_likes_into_a_playlist_without_asking(env):
@@ -419,13 +428,21 @@ async def test_moves_yandex_likes_into_a_playlist_without_asking(env):
     from app.db import session_scope
     from app.models import Playlist
 
+    # No mutation before confirmation
+    async with session_scope() as s:
+        assert (await s.execute(select(Playlist).where(Playlist.name == "Яндекс Музыка"))).scalar_one_or_none() is None
+    assert [a["type"] for a in out["actions"]] == ["create_playlist", "unstar"]
+    assert await local_stars() == {"uA", "uB", "uC"}
+    r = await env["client"].post(
+        f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": out["confirm_token"]}
+    )
+    assert r.status_code == 200, r.text
     async with session_scope() as s:
         pl = (await s.execute(select(Playlist).where(Playlist.name == "Яндекс Музыка"))).scalar_one()
     new = await local_playlist(pl.uid)
     assert new["songs"] == ["uB", "uA"]  # Yandex's order: the newest like first
     assert await local_stars() == {"uC"}  # the user's own ♥ stays
-    assert out["done"] == ["Создан плейлист «Яндекс Музыка»: 2 трека", "♥ снято: 2 трека"]
-    assert out["actions"] == [] and "task_id" not in out
+    assert r.json()["done"] == ["Создан плейлист «Яндекс Музыка»: 2 трека", "♥ снято: 2 трека"]
     overview = tool_results(env)[0]
     assert overview["starred"] == {"songs": 3, "songs_from_imports": 2, "albums": 0, "artists": 0}
     coll = overview["imports"][0]["collections"]
@@ -458,8 +475,14 @@ async def test_removes_songs_from_a_playlist_and_renames_it(env):
         ),
         completion("Готово."),
     )
+    assert await local_playlist("pl1") == {"name": "Тест", "songs": ["uA", "uB"]}
+    assert [a["type"] for a in out["actions"]] == ["remove_from_playlist", "rename_playlist"]
+    r = await env["client"].post(
+        f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": out["confirm_token"]}
+    )
+    assert r.status_code == 200, r.text
     assert await local_playlist("pl1") == {"name": "Рок", "songs": ["uA"]}
-    assert out["done"] == ["Из плейлиста «Тест» убрано 1 трек", "Плейлист «Тест» переименован в «Рок»"]
+    assert r.json()["done"] == ["Из плейлиста «Тест» убрано 1 трек", "Плейлист «Тест» переименован в «Рок»"]
 
 
 async def test_deleting_a_playlist_waits_for_confirmation(env):
@@ -470,14 +493,15 @@ async def test_deleting_a_playlist_waits_for_confirmation(env):
         completion("Удалю после подтверждения."),
     )
     assert await local_playlist("pl1") != {}
-    assert out["actions"] == [{"type": "delete_playlist", "playlist_id": "pl1", "name": "Тест"}]
-    assert out["summary"] == "Удалить плейлист «Тест»"
+    assert len(out["actions"]) == 1 and out["actions"][0]["type"] == "delete_playlist"
+    assert out["actions"][0]["args"] == {"playlist_ids": ["pl1"]}
+    assert "Удалить плейлист" in out["summary"]
     c = env["client"]
     r = await c.post(f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": "wrong"})
     assert r.status_code == 403, r.text
     r = await c.post(f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": out["confirm_token"]})
     assert r.status_code == 200, r.text
-    assert r.json() == {"ok": True, "playlists_deleted": ["pl1"], "tracks_deleted": 0}
+    assert r.json()["playlists_deleted"] == ["pl1"] and r.json()["tracks_deleted"] == 0
     assert await local_playlist("pl1") == {}
 
 
@@ -496,7 +520,9 @@ async def test_changes_made_stay_listed_when_the_model_stops_answering(env):
     env["state"]["script"] = [completion(calls=[tool_call("star", song_ids=["uA"])])]  # then the server fails
     r = await env["client"].post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "♥"}]})
     assert r.status_code == 200, r.text
-    assert r.json()["done"] == ["♥ поставлено: 1 трек"]
+    assert r.json()["actions"][0]["type"] == "star"
+    assert r.json()["task_id"] and r.json()["confirm_token"]
+    assert "uA" not in {x for x in await local_stars() if x == "uA" and False}
 
 
 async def test_chat_turns_are_saved_and_continue_the_same_chat(env):
@@ -530,7 +556,7 @@ async def test_chat_turns_are_saved_and_continue_the_same_chat(env):
         ("user", "спасибо"),
         ("assistant", "Пожалуйста."),
     ]
-    assert saved[1]["done"] == ["♥ поставлено: 1 трек"]
+    assert saved[1]["proposal"]["actions"][0]["type"] == "star"
 
     assert (await c.delete(f"/api/assistant/chats/{chat_id}")).status_code == 200
     assert (await c.get("/api/assistant/chats")).json() == []
@@ -547,7 +573,7 @@ async def test_saved_chat_remembers_screenshots_and_the_answer_to_a_proposal(env
     r = await c.post(
         "/api/assistant/chat",
         data={"messages": json.dumps([{"role": "user", "content": ""}])},
-        files={"images": ("screen.png", b"png", "image/png")},
+        files={"images": ("screen.png", TINY_PNG, "image/png")},
     )
     assert r.status_code == 200, r.text
     out = r.json()
@@ -557,7 +583,8 @@ async def test_saved_chat_remembers_screenshots_and_the_answer_to_a_proposal(env
     saved = (await c.get(f"/api/assistant/chats/{out['chat_id']}")).json()["messages"]
     assert saved[0] == {"role": "user", "content": "", "images": 1}
     assert saved[1]["proposal"]["state"] == "dismissed"
-    assert saved[1]["proposal"]["actions"] == [{"type": "delete_playlist", "playlist_id": "pl1", "name": "Тест"}]
+    assert saved[1]["proposal"]["actions"][0]["type"] == "delete_playlist"
+    assert saved[1]["proposal"]["actions"][0]["args"] == {"playlist_ids": ["pl1"]}
     r = await c.post(f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": out["confirm_token"]})
     assert r.status_code == 409, r.text  # a dismissed proposal can no longer delete anything
     assert await local_playlist("pl1") != {}

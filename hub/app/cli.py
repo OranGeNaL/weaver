@@ -21,7 +21,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     reset = sub.add_parser("reset-password", help="set a new password and require a change at the next sign-in")
     reset.add_argument("username", help="the local Hub account name")
-    reset.add_argument("--password", help="the new password (asked for when omitted)")
+    # no --password: the secret must not appear in process argv/history; read via getpass/stdin
     return parser
 
 
@@ -30,10 +30,16 @@ async def _reset(username: str, password: str | None) -> int:
     from app.bootstrap import reset_password
 
     if not password:
-        password = getpass.getpass(f"Новый пароль для «{username}»: ")
-        if password != getpass.getpass("Повторите пароль: "):
-            print("Пароли не совпадают", file=sys.stderr)
-            return 2
+        if not sys.stdin.isatty():
+            password = sys.stdin.readline().strip()
+            if not password:
+                print("Пароль не задан", file=sys.stderr)
+                return 2
+        else:
+            password = getpass.getpass(f"Новый пароль для «{username}»: ")
+            if password != getpass.getpass("Повторите пароль: "):
+                print("Пароли не совпадают", file=sys.stderr)
+                return 2
     db.init_engine()
     try:
         await db.connect_with_retry()
@@ -50,7 +56,7 @@ async def _reset(username: str, password: str | None) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "reset-password":
-        return asyncio.run(_reset(args.username, args.password))
+        return asyncio.run(_reset(args.username, None))
     return 2  # pragma: no cover - argparse rejects unknown commands itself
 
 

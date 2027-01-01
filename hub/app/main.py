@@ -6,6 +6,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -13,7 +14,19 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.http_security import (
+    HSTS_HEADER,
+    HSTS_VALUE,
+    MULTIPART_PATHS,
+    MUTATING_METHODS,
+    body_limit_for,
+    is_https,
+    is_multipart_exempt,
+    origin_allowed,
+    security_headers_for,
+    wants_json,
+)
 from app.logging_setup import setup_logging
 from app.oidc import OidcError
 
@@ -33,18 +46,66 @@ def _import_handlers() -> None:
         log.warning("assistant pipeline not available")
 
 
-def _validate_secrets(s) -> None:
-    """The Hub never starts with an unsafe default: the JWT key and the secret key are required."""
-    missing = [
-        name
-        for name, value in (("JWT_SIGNING_KEY", s.jwt_signing_key), ("HUB_SECRET_KEY", s.hub_secret_key))
-        if not value
-    ]
-    if missing:
+_WEAK_JWT_KEYS = {
+    "test-jwt-signing-key",
+    "change-me",
+    "changeme",
+    "secret",
+    "dev",
+    "development",
+    "jwt-signing-key",
+    "your-jwt-signing-key",
+}
+_PLACEHOLDER_VALUES = {"change-me", "change-me-storage", "hub", "admin", "password", "changeme", ""}
+
+
+def _looks_placeholder(value: str) -> bool:
+    v = (value or "").strip().lower()
+    return v in _PLACEHOLDER_VALUES or "change-me" in v
+
+
+def _validate_secrets(s: Settings) -> None:
+    """The Hub never starts with an unsafe default: strong JWT key, valid Fernet key, production checks."""
+    jwt = s.jwt_signing_key or ""
+    if not jwt:
         raise RuntimeError(
-            f"Не заданы обязательные ключи: {', '.join(missing)}. "
-            "Без них Hub не стартует: сгенерируйте их (см. README, «Ключи и секреты»)."
+            "Не задан JWT_SIGNING_KEY. Hub не стартует без ключа подписи: сгенерируйте его "
+            "(см. README, «Ключи и секреты»)."
         )
+    if len(jwt.encode("utf-8")) < 32 or jwt.strip().lower() in _WEAK_JWT_KEYS or "change-me" in jwt.lower():
+        raise RuntimeError(
+            "JWT_SIGNING_KEY слишком короткий или примерный: нужен не менее 32 байт случайного значения "
+            "(см. README, «Ключи и секреты»)."
+        )
+    if not s.hub_secret_key:
+        raise RuntimeError(
+            "Не задан HUB_SECRET_KEY. Hub не стартует без ключа Fernet: сгенерируйте его "
+            "(см. README, «Ключи и секреты»)."
+        )
+    try:
+        Fernet(s.hub_secret_key.encode())
+    except Exception as e:
+        raise RuntimeError(
+            "HUB_SECRET_KEY не является корректным Fernet-ключом: сгенерируйте новый (см. README, «Ключи и секреты»)."
+        ) from e
+    if s.environment == "production":
+        if not s.media_blob_token or _looks_placeholder(s.media_blob_token):
+            raise RuntimeError("MEDIA_BLOB_TOKEN обязателен в production и не должен быть примерным значением.")
+        if s.embedder_url and (not s.embedder_token or _looks_placeholder(s.embedder_token)):
+            raise RuntimeError("EMBEDDER_TOKEN обязателен в production при настроенном EMBEDDER_URL.")
+        if _looks_placeholder(s.admin_password) and s.admin_password:
+            raise RuntimeError("ADMIN_PASSWORD имеет примерное значение: задайте сильный пароль.")
+        if _looks_placeholder(s.s3_access_key) or _looks_placeholder(s.s3_secret_key):
+            raise RuntimeError("S3_ACCESS_KEY/S3_SECRET_KEY имеют примерные значения: задайте свои ключи.")
+        if "change-me" in (s.database_url or "").lower():
+            raise RuntimeError("DATABASE_URL содержит примерный пароль: задайте сильный пароль Postgres.")
+        if not s.allow_insecure_http and not s.public_hub_url.startswith("https://"):
+            raise RuntimeError(
+                "PUBLIC_HUB_URL должен использовать https:// в production "
+                "(или явно задайте ALLOW_INSECURE_HTTP=true для доверенной локальной сети)."
+            )
+        if not s.backup_age_recipient:
+            raise RuntimeError("BACKUP_AGE_RECIPIENT обязателен в production для шифрования бэкапов.")
 
 
 @asynccontextmanager
@@ -140,14 +201,27 @@ def create_app() -> FastAPI:
         wave,
     )
 
+    settings = get_settings()
+    docs_enabled = not (settings.environment == "production" and not settings.enable_api_docs)
+    allowed_hosts = ["*"]
+    if settings.environment == "production" and settings.public_hub_url:
+        from urllib.parse import urlsplit
+
+        host = urlsplit(settings.public_hub_url).hostname
+        if host:
+            allowed_hosts = [host, "localhost", "127.0.0.1"]
+
     app = FastAPI(
         title="Weaver Hub",
         version="0.1.0",
         lifespan=lifespan,
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        docs_url="/api/docs" if docs_enabled else None,
+        openapi_url="/api/openapi.json" if docs_enabled else None,
         redoc_url=None,
     )
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.exception_handler(OidcError)
     async def _oidc_error(_request: Request, exc: OidcError) -> JSONResponse:
@@ -166,6 +240,14 @@ def create_app() -> FastAPI:
         """Admin settings errors stay Russian `{"detail": "<строка>"}`; other endpoints keep their format."""
         if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc")):
             return JSONResponse(status_code=422, content={"detail": "Неверные данные запроса"})
+        if request.url.path.startswith("/api/assistant/"):
+            for err in exc.errors():
+                if err.get("type") in ("string_too_long", "too_long"):
+                    if "messages" in [str(x) for x in err.get("loc", ())]:
+                        return JSONResponse(
+                            status_code=400, content={"detail": "В одном сообщении не больше 5000 символов"}
+                        )
+                    return JSONResponse(status_code=400, content={"detail": "Слишком много сообщений или полей"})
         return await request_validation_exception_handler(request, exc)
 
     for r in (
@@ -204,9 +286,52 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
 
     @app.middleware("http")
-    async def admin_settings_no_store(request: Request, call_next):
+    async def body_limit_and_csrf(request: Request, call_next):
+        current = get_settings()
+        limit = body_limit_for(request, current)
+        if limit is not None:
+            declared = request.headers.get("content-length")
+            if declared:
+                try:
+                    if int(declared) > limit:
+                        return JSONResponse({"detail": "Слишком большое тело запроса"}, status_code=413)
+                except ValueError:
+                    pass
+        path = request.url.path
+        if request.method in MUTATING_METHODS and path.startswith("/api/"):
+            ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+            # cookie-authenticated state changes require a same-origin Origin/Referer
+            if not origin_allowed(request, current):
+                if request.cookies or path.startswith("/api/admin/"):
+                    return JSONResponse({"detail": "Запрос с чужого сайта отклонён"}, status_code=403)
+            multipart = ctype.startswith("multipart/form-data")
+            exempt = is_multipart_exempt(path) and (multipart or request.method == "DELETE")
+            if path in MULTIPART_PATHS or path.startswith("/api/library/albums/"):
+                exempt = True
+            if (
+                not multipart
+                and not exempt
+                and ctype
+                and not wants_json(request)
+                and path
+                not in (
+                    "/api/auth/logout",
+                    "/api/auth/refresh",
+                )
+            ):
+                return JSONResponse({"detail": "Ожидается Content-Type: application/json"}, status_code=415)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def security_headers_and_no_store(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc")):
+        current = get_settings()
+        path = request.url.path
+        for k, v in security_headers_for(path).items():
+            response.headers.setdefault(k, v)
+        if is_https(request, current):
+            response.headers.setdefault(HSTS_HEADER, HSTS_VALUE)
+        if path.startswith(("/api/admin/", "/api/auth/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

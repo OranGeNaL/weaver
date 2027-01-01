@@ -317,22 +317,32 @@ def _tile_starts(height: int, tile_h: int, overlap: int) -> list[int]:
 
 
 def tile_image(data: bytes, max_h: int = 2600, tile_h: int = 2200, overlap: int = 300) -> list[bytes]:
-    """Cut a tall screenshot into overlapping full-width vertical tiles (PNG). Images up to `max_h` are returned as-is.
+    """Cut a tall screenshot into overlapping full-width vertical tiles (PNG), bounded by pixels/tiles."""
+    import warnings
 
-    Raises ValueError if the data is not an image Pillow can read.
-    """
+    from app.config import get_settings
+
+    cfg = get_settings().cfg.assistant
+    Image.MAX_IMAGE_PIXELS = cfg.max_image_pixels
     try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-    except (UnidentifiedImageError, OSError) as e:
-        raise ValueError("Не удалось открыть изображение") from e
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            img = Image.open(io.BytesIO(data))
+            img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as e:
+        raise ValueError("Не удалось открыть изображение или превышен лимит пикселей") from e
     w, h = img.size
+    if w * h > cfg.max_image_pixels:
+        raise ValueError("Изображение превышает лимит пикселей")
     if h <= max_h:
         return [data]
     if img.mode not in ("RGB", "RGBA", "L", "LA"):
         img = img.convert("RGBA" if "A" in img.getbands() or img.mode == "P" else "RGB")
+    starts = _tile_starts(h, tile_h, overlap)
+    if len(starts) > cfg.max_tiles_per_image:
+        raise ValueError(f"Слишком много частей изображения: {len(starts)} > {cfg.max_tiles_per_image}")
     tiles: list[bytes] = []
-    for top in _tile_starts(h, tile_h, overlap):
+    for top in starts:
         buf = io.BytesIO()
         img.crop((0, top, w, min(h, top + tile_h))).save(buf, format="PNG", optimize=False)
         tiles.append(buf.getvalue())
@@ -433,14 +443,23 @@ async def _extract_tile(llm: LLMClient, tile: bytes, label: str, sem: asyncio.Se
 
 async def extract_from_images(images: list[bytes], llm: LLMClient) -> tuple[Extraction, LLMUsage]:
     """Recognize track rows on one or more screenshots (tiles run concurrently, at most 3 at once)."""
+    from app.config import get_settings
+
+    cfg = get_settings().cfg.assistant
+    if len(images) > cfg.max_images:
+        raise ValueError(f"Слишком много изображений: {len(images)} > {cfg.max_images}")
     tiled = await asyncio.gather(*(asyncio.to_thread(tile_image, img) for img in images))
     jobs: list[tuple[bytes, str]] = []
     for si, tiles in enumerate(tiled):
+        if len(tiles) > cfg.max_tiles_per_image:
+            raise ValueError("Слишком много частей изображения")
         for ti, tile in enumerate(tiles):
             label = f"Screenshot {si + 1} of {len(images)}"
             if len(tiles) > 1:
                 label += f", vertical part {ti + 1} of {len(tiles)} (parts overlap by a few rows)"
             jobs.append((tile, label))
+    if len(jobs) > cfg.max_tiles_total:
+        raise ValueError(f"Слишком много частей изображений: {len(jobs)} > {cfg.max_tiles_total}")
     sem = asyncio.Semaphore(MAX_PARALLEL_TILES)
     results = await asyncio.gather(*(_extract_tile(llm, t, label, sem) for t, label in jobs))
     usage = LLMUsage()

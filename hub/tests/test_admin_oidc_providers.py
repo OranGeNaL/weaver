@@ -76,7 +76,7 @@ async def env(hub_env, monkeypatch, tmp_path) -> AsyncIterator[dict[str, Any]]:
             yield {"admin": admin, "client": client, "app": app, "config": config}
 
 
-async def _regular(env: dict[str, Any], username: str = "anna", password: str = "secret1") -> tuple[str, str]:
+async def _regular(env: dict[str, Any], username: str = "anna", password: str = "SecretPass-2027!") -> tuple[str, str]:
     inv = (await env["admin"].post("/api/admin/invites", json={"note": username})).json()
     async with env["client"]() as c:
         r = await c.post("/api/auth/register", json={"code": inv["code"], "username": username, "password": password})
@@ -573,7 +573,7 @@ async def test_concurrency_409_and_atomicity_on_error(env):
     async with c1, c2:
         for c in (c1, c2):
             assert (
-                await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+                await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
             ).status_code == 200
         r1, r2 = await asyncio.gather(
             c1.put("/api/admin/oidc/providers/corp", json=_body(revision=0, title="One", client_secret=NEW_SECRET)),
@@ -634,7 +634,7 @@ async def test_corrupt_row_is_skipped_and_listed_invalid(env, caplog):
     # the damaged row can be repaired or deleted
     r = await env["admin"].put(
         "/api/admin/oidc/providers/corp",
-        json=_body(revision=2, issuer="https://corp-fixed.test", client_secret=""),
+        json=_body(revision=2, issuer="https://corp-fixed.test", client_secret=NEW_SECRET),
     )
     assert r.status_code == 200 and _by_name(r.json())["corp"]["valid"] is True
     assert _by_name(r.json())["corp"]["has_secret"] is True

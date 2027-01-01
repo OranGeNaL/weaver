@@ -835,7 +835,7 @@ class YtdlpProvider:
             _log_switch(original, url)
         if self._http is None:
             # Keep the same egress IP as extraction, including on redirects.
-            self._http = make_client(timeout=60, proxy_hosts={"*"} if self._proxy else None)
+            self._http = make_client(timeout=60, proxy_hosts={"*"} if self._proxy else None, follow_redirects=True)
         headers = {k: v for k, v in (info.get("http_headers") or {}).items() if isinstance(v, str)}
         return StreamSource(
             url=url, client=self._http, headers=headers, media_type=_MEDIA_TYPES.get(info.get("ext") or "", "audio/mp4")

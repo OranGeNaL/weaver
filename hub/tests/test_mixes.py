@@ -50,7 +50,7 @@ async def add_user(name: str) -> int:
     from app.passwords import hash_password
 
     async with session_scope() as s:
-        u = User(username=name, password_hash=hash_password("pw"))
+        u = User(username=name, password_hash=hash_password("MixPass-2027!12"))
         s.add(u)
         await s.flush()
         return u.id
@@ -777,7 +777,7 @@ async def test_rebuild_is_for_the_admin_and_mixes_are_private(env, monkeypatch) 
     mix = await core.build_for(other)
     assert mix is not None
 
-    async with app_client(env["app"], login=("other", "pw")) as c:
+    async with app_client(env["app"], login=("other", "MixPass-2027!12")) as c:
         assert (await c.post("/api/mixes/rebuild", json={})).status_code == 403
         assert (await c.get(f"/api/mixes/{mix.id}")).status_code == 200
     r = await env["client"].post("/api/mixes/rebuild", json={"user_id": other})  # the admin may
@@ -872,7 +872,7 @@ async def test_recommendation_get_endpoints_do_not_write_to_the_database(env) ->
         if statement.lstrip().split(" ", 1)[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
             writes.append(statement)
 
-    async with app_client(env["app"], login=("reader", "pw")) as client:
+    async with app_client(env["app"], login=("reader", "MixPass-2027!12")) as client:
         # the login itself may update last_seen; all GETs below must not write
         sa_event.listen(engine().sync_engine, "before_cursor_execute", spy)
         try:

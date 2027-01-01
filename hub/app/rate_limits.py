@@ -70,9 +70,9 @@ async def consume(
         return await consume_in_session(s, key, limit, window_s, now=now)
 
 
-def request_client_ip(request: Request) -> str:
+def request_client_ip(request: Request | None) -> str:
     """The client IP after uvicorn's trusted-proxy middleware (no wildcard X-Forwarded trust here)."""
-    if request.client is not None and request.client.host:
+    if request is not None and request.client is not None and request.client.host:
         return request.client.host
     return "unknown"
 
@@ -97,9 +97,7 @@ async def purge_old(days: int = 2) -> int:
 
     async with session_scope() as s:
         res = await s.execute(
-            delete(RateLimit)
-            .where(RateLimit.updated_at < utcnow() - timedelta(days=days))
-            .returning(RateLimit.key)
+            delete(RateLimit).where(RateLimit.updated_at < utcnow() - timedelta(days=days)).returning(RateLimit.key)
         )
         return len(res.all())
 

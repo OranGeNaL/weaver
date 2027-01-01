@@ -15,7 +15,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from cryptography.exceptions import InvalidSignature
@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from app.config import OidcProviderCfg, get_settings
+from app.net_guard import EgressError, read_limited, safe_request, validate_url
 from app.security import decrypt
 
 log = logging.getLogger(__name__)
@@ -153,11 +154,65 @@ def provider(name: str) -> Provider:
 _docs: dict[str, tuple[dict[str, Any], float]] = {}
 _keys: dict[str, tuple[dict[str, rsa.RSAPublicKey], float]] = {}
 
+GOOGLE_ALLOWED_HOSTS = ("accounts.google.com", "www.googleapis.com")
+
 
 def _client() -> httpx.AsyncClient:
     settings = get_settings()
     proxy = settings.outbound_proxy or None
-    return httpx.AsyncClient(timeout=15, proxy=proxy)
+    return httpx.AsyncClient(timeout=15, proxy=proxy, follow_redirects=False)
+
+
+def _allowed_hosts(p: Provider) -> tuple[str, ...]:
+    settings = get_settings()
+    hosts: list[str] = []
+    for item in (settings.oidc_allowed_hosts or "").split(","):
+        item = item.strip()
+        if item:
+            hosts.append(item)
+    if p.name == GOOGLE_NAME:
+        hosts.extend(GOOGLE_ALLOWED_HOSTS)
+    issuer_host = urlsplit(p.issuer).hostname or ""
+    discovery_host = urlsplit(p.discovery_url).hostname or ""
+    for h in (issuer_host, discovery_host):
+        if h and h not in hosts:
+            hosts.append(h)
+    return tuple(hosts)
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    return f"{scheme}://{host}:{port}"
+
+
+def _check_endpoint(url: str, p: Provider, field: str) -> str:
+    """HTTPS + same origin as issuer (or explicitly allowlisted host) + public IP policy."""
+    text = str(url or "").strip()
+    parts = urlsplit(text)
+    settings = get_settings()
+    if parts.scheme != "https":
+        if not (
+            parts.scheme == "http"
+            and settings.environment == "development"
+            and settings.oidc_allow_http
+            and (parts.hostname in ("localhost", "127.0.0.1", "::1"))
+        ):
+            raise OidcError(502, f"Провайдер вернул {field} без HTTPS")
+    allowed = _allowed_hosts(p)
+    host = (parts.hostname or "").lower()
+    if host not in {h.lower() for h in allowed}:
+        raise OidcError(502, f"Провайдер вернул {field} с недопустимым хостом")
+    issuer_origin = _origin(p.issuer)
+    if (
+        _origin(text) != issuer_origin
+        and host not in {h.lower() for h in (get_settings().oidc_allowed_hosts or "").split(",") if h.strip()}
+        and not (p.name == GOOGLE_NAME and host in GOOGLE_ALLOWED_HOSTS)
+    ):
+        raise OidcError(502, f"Провайдер вернул {field} с другого origin")
+    return text
 
 
 async def discovery(p: Provider) -> dict[str, Any]:
@@ -166,15 +221,22 @@ async def discovery(p: Provider) -> dict[str, Any]:
     if cached and cached[1] > time.time():
         return cached[0]
     try:
+        hosts = _allowed_hosts(p)
+        await validate_url(p.discovery_url, allow_hosts=hosts)
         async with _client() as client:
-            r = await client.get(p.discovery_url)
-            r.raise_for_status()
-            doc = r.json()
-    except (httpx.HTTPError, ValueError) as e:
+            r = await safe_request(client, "GET", p.discovery_url, allow_hosts=hosts)
+            if r.status_code >= 400:
+                raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже")
+            body = await read_limited(r, 512 * 1024)
+            doc = json.loads(body)
+    except OidcError:
+        raise
+    except (httpx.HTTPError, ValueError, EgressError) as e:
         raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже") from e
     for key in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
         if not doc.get(key):
             raise OidcError(502, "OIDC-провайдер вернул неполный документ discovery")
+        _check_endpoint(str(doc[key]), p, key)
     _docs[p.issuer] = (doc, time.time() + 3600)
     return doc
 
@@ -222,16 +284,22 @@ def _int(part: str) -> int:
     return int.from_bytes(_b64(part), "big")
 
 
-async def _jwks(uri: str) -> dict[str, rsa.RSAPublicKey]:
+async def _jwks(uri: str, p: Provider | None = None) -> dict[str, rsa.RSAPublicKey]:
     cached = _keys.get(uri)
     if cached and cached[1] > time.time():
         return cached[0]
     try:
+        hosts = _allowed_hosts(p) if p is not None else (urlsplit(uri).hostname or "",)
+        await validate_url(uri, allow_hosts=hosts)
         async with _client() as client:
-            r = await client.get(uri)
-            r.raise_for_status()
-            data = r.json()
-    except (httpx.HTTPError, ValueError) as e:
+            r = await safe_request(client, "GET", uri, allow_hosts=hosts)
+            if r.status_code >= 400:
+                raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже")
+            body = await read_limited(r, 1024 * 1024)
+            data = json.loads(body)
+    except OidcError:
+        raise
+    except (httpx.HTTPError, ValueError, EgressError) as e:
         raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже") from e
     keys = {}
     for k in data.get("keys", []):
@@ -254,10 +322,10 @@ async def verify_id_token(p: Provider, token: str, nonce: str) -> dict[str, Any]
         raise OidcError(400, "Провайдер вернул некорректный id_token") from e
     if header.get("alg") != "RS256":
         raise OidcError(400, "Провайдер подписал токен неподдерживаемым алгоритмом")
-    keys = await _jwks(doc["jwks_uri"])
+    keys = await _jwks(doc["jwks_uri"], p)
     key = keys.get(str(header.get("kid")))
     if key is None:
-        keys = await _jwks(doc["jwks_uri"])
+        keys = await _jwks(doc["jwks_uri"], p)
         key = keys.get(str(header.get("kid")))
     if key is None:
         raise OidcError(400, "Провайдер подписал токен неизвестным ключом")
@@ -270,11 +338,17 @@ async def verify_id_token(p: Provider, token: str, nonce: str) -> dict[str, Any]
     if issuer not in {p.issuer.rstrip("/"), str(doc.get("issuer") or "").rstrip("/")}:
         raise OidcError(400, "id_token выпущен другим провайдером")
     aud = claims.get("aud")
-    if aud != p.client_id and not (isinstance(aud, list) and p.client_id in aud):
+    if isinstance(aud, list):
+        if p.client_id not in aud:
+            raise OidcError(400, "id_token выпущен для другого приложения")
+        if len(aud) > 1 and str(claims.get("azp") or "") != p.client_id:
+            raise OidcError(400, "id_token выпущен для другого приложения (azp)")
+    elif aud != p.client_id:
         raise OidcError(400, "id_token выпущен для другого приложения")
     if float(claims.get("exp", 0)) < now - SKEW_S or float(claims.get("iat", now)) > now + SKEW_S:
         raise OidcError(400, "id_token истёк: попробуйте войти снова")
-    if not nonce or not secrets.compare_digest(str(claims.get("nonce") or ""), nonce):
+    token_nonce = str(claims.get("nonce") or "").encode("utf-8")
+    if not nonce or not secrets.compare_digest(token_nonce, nonce.encode("utf-8")):
         raise OidcError(400, "Ответ провайдера не совпал с запросом (nonce)")
     if not claims.get("sub"):
         raise OidcError(400, "Провайдер не вернул идентификатор пользователя")
@@ -284,6 +358,7 @@ async def verify_id_token(p: Provider, token: str, nonce: str) -> dict[str, Any]
 async def exchange_code(p: Provider, code: str, pending: Pending, redirect_uri: str) -> dict[str, Any]:
     """Turns the authorization code into verified claims (token endpoint + id_token)."""
     doc = await discovery(p)
+    token_endpoint = _check_endpoint(str(doc["token_endpoint"]), p, "token_endpoint")
     data = {
         "grant_type": "authorization_code",
         "code": code,
@@ -294,15 +369,25 @@ async def exchange_code(p: Provider, code: str, pending: Pending, redirect_uri: 
     if p.client_secret:
         data["client_secret"] = p.client_secret
     try:
+        hosts = _allowed_hosts(p)
         async with _client() as client:
-            r = await client.post(doc["token_endpoint"], data=data, headers={"Accept": "application/json"})
+            r = await safe_request(
+                client,
+                "POST",
+                token_endpoint,
+                allow_hosts=hosts,
+                data=data,
+                headers={"Accept": "application/json"},
+            )
+    except EgressError as e:
+        raise OidcError(502, "Провайдер вернул недопустимый token endpoint") from e
     except httpx.HTTPError as e:
         raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже") from e
     if r.status_code >= 400:
         raise OidcError(400, "Провайдер не подтвердил вход: попробуйте снова")
     try:
-        tokens = r.json()
-    except ValueError as e:
+        tokens = json.loads(await read_limited(r, 512 * 1024))
+    except (ValueError, EgressError) as e:
         raise OidcError(502, "Провайдер вернул некорректный ответ") from e
     id_token = tokens.get("id_token")
     if not id_token:

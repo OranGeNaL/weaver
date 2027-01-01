@@ -7,6 +7,7 @@ is stored; plaintext never reaches the database, audit snapshots, API responses 
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 from dataclasses import dataclass
@@ -106,6 +107,14 @@ def validate_name(name: Any) -> str:
     return name
 
 
+def _allowed_oidc_hosts() -> set[str]:
+    settings = get_settings()
+    out = {item.strip().lower() for item in (settings.oidc_allowed_hosts or "").split(",") if item.strip()}
+    if settings.google_client_id:
+        out.update({"accounts.google.com", "www.googleapis.com"})
+    return out
+
+
 def _validate_url(value: Any, field: str, *, required: bool) -> str:
     if value is None:
         value = ""
@@ -123,7 +132,38 @@ def _validate_url(value: Any, field: str, *, required: bool) -> str:
     parts = urlsplit(text)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         _fail(field, "ожидается абсолютный http(s) URL")
+    if parts.username is not None or parts.password is not None:
+        _fail(field, "не должен содержать учётные данные")
+    settings = get_settings()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        _fail(field, "ожидается абсолютный http(s) URL")
+    allowed = _allowed_oidc_hosts()
+    loopback = host in {"localhost", "127.0.0.1", "::1"}
+    if parts.scheme != "https":
+        if not (settings.environment == "development" and settings.oidc_allow_http and loopback):
+            _fail(field, "требуется HTTPS (HTTP допустим только в dev для loopback)")
+    if host not in allowed:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if loopback or (ip is not None and not ip.is_global) or host.endswith(".local"):
+            _fail(field, "адрес должен быть публичным (private/loopback/metadata запрещены)")
+    port: int | None = None
+    try:
+        port = parts.port
+    except ValueError:
+        _fail(field, "недопустимый порт")
+    if port not in (None, 80, 443):
+        _fail(field, "недопустимый порт")
     return text.rstrip("/") if field == "issuer" else text
+
+
+def _effective_discovery(issuer: str, discovery_url: str) -> str:
+    if discovery_url:
+        return discovery_url.rstrip("/")
+    return f"{issuer.rstrip('/')}/.well-known/openid-configuration"
 
 
 def validate_issuer(value: Any) -> str:
@@ -527,7 +567,27 @@ async def upsert_provider(
     if int(state.revision) != expected_revision:
         raise OidcConflictError(REVISION_CONFLICT)
     existing = await s.get(OidcProvider, cleaned_name, with_for_update=True)
-
+    base = _base_config(settings)
+    base_cfg = base.oidc.providers.get(cleaned_name)
+    base_issuer = base_cfg.issuer.rstrip("/") if base_cfg is not None else ""
+    base_discovery = _effective_discovery(base_issuer, base_cfg.discovery_url) if base_cfg is not None else ""
+    base_identity_changed = base_cfg is not None and (
+        fields.issuer != base_issuer
+        or fields.client_id != base_cfg.client_id
+        or _effective_discovery(fields.issuer, fields.discovery_url) != base_discovery
+    )
+    identity_changed = False
+    if existing is not None:
+        identity_changed = (
+            fields.issuer != existing.issuer.rstrip("/")
+            or fields.client_id != existing.client_id
+            or _effective_discovery(fields.issuer, fields.discovery_url)
+            != _effective_discovery(existing.issuer.rstrip("/"), existing.discovery_url)
+        )
+        if identity_changed and new_secret is None and not clear_secret:
+            raise OidcValidationError(
+                "При смене issuer, client_id или discovery_url укажите новый client_secret или clear_secret"
+            )
     if new_secret is not None:
         secret_enc: str | None = encrypt(new_secret)
         secret_action: SecretAction = "set"
@@ -535,21 +595,21 @@ async def upsert_provider(
         secret_enc = None
         secret_action = "cleared"
     else:
-        secret_action = "kept"
         if existing is not None:
             secret_enc = existing.client_secret_enc
+            secret_action = "kept"
         else:
-            base = _base_config(settings)
-            base_cfg = base.oidc.providers.get(cleaned_name)
-            if base_cfg is not None:
+            if base_cfg is not None and not base_identity_changed:
                 if base_cfg.client_secret_enc:
                     secret_enc = base_cfg.client_secret_enc
                 elif base_cfg.client_secret:
                     secret_enc = encrypt(base_cfg.client_secret)
                 else:
                     secret_enc = None
+                secret_action = "kept"
             else:
                 secret_enc = None
+                secret_action = "cleared" if base_cfg is not None else "kept"
 
     new_fields = {
         "title": fields.title,
@@ -617,9 +677,17 @@ async def upsert_provider(
         )
     )
     await s.flush()
-    await s.commit()
-    reset_oidc_caches()
-    await refresh_oidc_providers_from_db(s, settings)
+    from app import instance_settings
+
+    previous_cfg = settings.cfg
+    async with instance_settings.apply_lock:
+        await refresh_oidc_providers_from_db(s, settings)
+        try:
+            await s.commit()
+        except BaseException:
+            settings.cfg = previous_cfg
+            raise
+        reset_oidc_caches()
     log.info(
         "oidc provider %s %s: revision=%s actor=%s fields=%s secret_changed=%s",
         cleaned_name,
@@ -675,9 +743,17 @@ async def delete_provider(
         )
     )
     await s.flush()
-    await s.commit()
-    reset_oidc_caches()
-    await refresh_oidc_providers_from_db(s, settings)
+    from app import instance_settings
+
+    previous_cfg = settings.cfg
+    async with instance_settings.apply_lock:
+        await refresh_oidc_providers_from_db(s, settings)
+        try:
+            await s.commit()
+        except BaseException:
+            settings.cfg = previous_cfg
+            raise
+        reset_oidc_caches()
     log.info(
         "oidc provider %s deleted: revision=%s actor=%s",
         cleaned_name,

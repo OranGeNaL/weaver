@@ -47,7 +47,12 @@ class S3Backend:
             region_name=self.region or None,
             aws_access_key_id=self.access_key or None,
             aws_secret_access_key=self.secret_key or None,
-            config=config_mod.Config(s3={"addressing_style": "path" if self.path_style else "virtual"}),
+            config=config_mod.Config(
+                s3={"addressing_style": "path" if self.path_style else "virtual"},
+                connect_timeout=2,
+                read_timeout=3,
+                retries={"max_attempts": 1},
+            ),
         )
 
     def client(self) -> Any:

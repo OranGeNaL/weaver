@@ -22,7 +22,8 @@ import yt_dlp
 from yt_dlp.utils import DownloadError, ExtractorError
 
 from app.ai.extract import ExtractedItem, Extraction, ExtractionContext
-from app.net import make_client, proxy_for_domains, request_with_backoff
+from app.net import make_client, proxy_for_domains
+from app.net_guard import EgressError, safe_request
 from app.providers.ytdlp import YOUTUBE_PROXY_DOMAINS
 
 log = logging.getLogger(__name__)
@@ -401,11 +402,21 @@ def spotify_extraction(data: dict) -> Extraction:
     )
 
 
+def _http_client() -> Any:
+    return make_client(http2=False)
+
+
+_SPOTIFY_HOSTS = ("open.spotify.com",)
+_SPOTIFY_SHORT_HOSTS = ("spotify.link", "spotify.app.link", "open.spotify.com")
+
+
 async def _spotify(kind: str, sid: str) -> Extraction:
     url = f"https://open.spotify.com/embed/{kind}/{sid}"
     try:
-        async with make_client(http2=False, headers={"Accept-Language": "en"}) as client:
-            resp = await request_with_backoff(client, "GET", url, retries=2)
+        async with _http_client() as client:
+            if client.headers.get("Accept-Language") is None:
+                client.headers["Accept-Language"] = "en"
+            resp = await safe_request(client, "GET", url, allow_hosts=_SPOTIFY_HOSTS)
     except Exception as e:  # network errors of any kind → user-facing message
         raise LinkFetchError(f"Spotify недоступен: {e}") from e
     if resp.status_code == 404:
@@ -420,8 +431,10 @@ async def _spotify(kind: str, sid: str) -> Extraction:
 
 async def _spotify_short(url: str) -> Extraction:
     try:
-        async with make_client(http2=False) as client:
-            resp = await client.get(url)
+        async with _http_client() as client:
+            resp = await safe_request(client, "GET", url, allow_hosts=_SPOTIFY_SHORT_HOSTS)
+    except EgressError as e:
+        raise LinkFetchError("Ссылка Spotify ведёт на недопустимый адрес") from e
     except Exception as e:
         raise LinkFetchError(f"Spotify недоступен: {e}") from e
     final = urlparse(str(resp.url))

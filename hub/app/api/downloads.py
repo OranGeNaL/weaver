@@ -5,20 +5,23 @@ from __future__ import annotations
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import Integer, cast, delete, select, update
+from sqlalchemy import Integer, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import listen
+from app import listen, rate_limits
 from app.api.schemas import DownloadBatchOut, DownloadIn, DownloadItemOut, DownloadTrackIn, RetryIn
 from app.auth import current_user
+from app.candidate_tokens import CandidateTokenError, verify_candidate_token
 from app.catalog.models import split_ref
+from app.config import get_settings
 from app.db import get_session
 from app.events import bus
 from app.jobs.downloads import create_items, item_out, item_playlists, item_ref
 from app.jobs.queue import enqueue, notify
 from app.library.owned import ACTIVE_STATUSES, find_existing, quiet
 from app.models import DownloadBatch, DownloadItem, Job, PendingPlaylistAdd, User
-from app.providers.base import Candidate, TrackQuery
+from app.net_guard import EgressError, validate_url
+from app.providers.base import PROVIDER_ID_RE, Candidate, TrackQuery, file_ref
 from app.services import svc
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
@@ -165,6 +168,7 @@ async def create_batch(
 
     entries = []
     owned = 0
+    allowed_providers = set(svc.providers)
     for it in items:
         q = TrackQuery(
             artist=it.artist,
@@ -181,6 +185,35 @@ async def create_batch(
             meta["track_ref"] = it.catalog_ref
             if src == "dz":
                 meta["deezer_track_id"] = id_
+        candidate: Candidate | None = None
+        if it.candidate_token:
+            try:
+                candidate = verify_candidate_token(it.candidate_token)
+            except CandidateTokenError as e:
+                raise HTTPException(422, str(e)) from e
+        elif it.candidate is not None:
+            raw = it.candidate
+            if raw.provider not in allowed_providers or not PROVIDER_ID_RE.fullmatch(raw.provider_id):
+                raise HTTPException(422, "Недопустимый кандидат: выберите файл из результатов поиска")
+            cached = await listen.file_candidate(file_ref(raw.provider, raw.provider_id))
+            if cached is None:
+                provider = svc.providers.get(raw.provider)
+                if provider is not None:
+                    try:
+                        found = await provider.search(q, limit=15)
+                    except Exception:
+                        found = []
+                    cached = next((c for c in found if c.provider_id == raw.provider_id), None)
+                    if cached is not None:
+                        await listen.remember_files([cached])
+            if cached is None:
+                raise HTTPException(422, "Кандидат не найден: повторите поиск")
+            candidate = cached
+        if candidate is not None:
+            if candidate.provider not in allowed_providers or not PROVIDER_ID_RE.fullmatch(candidate.provider_id):
+                raise HTTPException(422, "Недопустимый кандидат: выберите файл из результатов поиска")
+            # client-supplied URLs are never trusted: canonical URLs come from the server candidate/cache
+            candidate = candidate.model_copy(update={"token": None})
         have = (
             None
             if body.force
@@ -194,9 +227,9 @@ async def create_batch(
             )
         )
         # a picked file the library has not got is downloaded next to the song's older version (`jobs.downloads`)
-        if have and (it.candidate is None or have.source_url == it.candidate.page_url):
+        if have and (candidate is None or have.source_url == candidate.page_url):
             owned += 1
-        entries.append((q, meta, it.candidate))
+        entries.append((q, meta, candidate))
     queued = await create_items(
         s,
         batch,
@@ -252,9 +285,22 @@ async def create_batch(
 async def create(
     body: DownloadIn, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
+    cfg = get_settings().cfg
+    await rate_limits.enforce(f"downloads:{user.id}", cfg.security.downloads_limit, cfg.security.downloads_window_s)
     if not (body.items or body.track_refs or body.album_ref or body.artist_ref):
         raise HTTPException(400, "Нечего скачивать")
-    origin = "search" if body.items and all(i.candidate for i in body.items) else "catalog"
+    if len(body.items) + len(body.track_refs) > cfg.security.max_download_items:
+        raise HTTPException(422, "Слишком много треков в одной загрузке")
+    active = (
+        await s.execute(
+            select(func.count(DownloadItem.id)).where(
+                DownloadItem.user_id == user.id, DownloadItem.status.in_(ACTIVE_STATUSES)
+            )
+        )
+    ).scalar_one()
+    if active >= cfg.security.max_download_active:
+        raise HTTPException(429, "Слишком много активных загрузок: дождитесь завершения")
+    origin = "search" if body.items and all(i.candidate or i.candidate_token for i in body.items) else "catalog"
     out = await create_batch(s, user, body, origin=origin)
     await s.commit()
     notify()
@@ -372,6 +418,10 @@ async def retry(
             raise HTTPException(400, "Нет такого варианта")
         item.chosen_candidate_json = cands[body.candidate_index]
     elif body.url:
+        try:
+            await validate_url(body.url)
+        except EgressError as e:
+            raise HTTPException(400, "Недопустимая ссылка на файл") from e
         q = TrackQuery(**item.query_json["query"])
         item.chosen_candidate_json = (await candidate_from_url(body.url, q)).model_dump(mode="json")
     else:

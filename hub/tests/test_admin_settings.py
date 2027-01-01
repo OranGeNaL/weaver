@@ -87,6 +87,47 @@ EXPECTED_KEYS = {
     "soulseek.search_timeout_s",
     "soulseek.transfer_timeout_s",
     "soulseek.parallel_transfers",
+    "uploads.max_files_per_request",
+    "uploads.max_request_mb",
+    "uploads.staging_mb_per_user",
+    "uploads.staging_ttl_hours",
+    "uploads.cover_max_mb",
+    "security.max_json_body_mb",
+    "security.max_image_pixels",
+    "security.healthz_cache_s",
+    "security.login_ip_limit",
+    "security.login_ip_window_s",
+    "security.login_account_limit",
+    "security.login_account_window_s",
+    "security.uploads_limit",
+    "security.uploads_window_s",
+    "security.downloads_limit",
+    "security.downloads_window_s",
+    "security.listen_limit",
+    "security.listen_window_s",
+    "security.prefetch_limit",
+    "security.prefetch_window_s",
+    "security.search_limit",
+    "security.search_window_s",
+    "security.healthz_limit",
+    "security.healthz_window_s",
+    "security.max_download_items",
+    "security.max_download_active",
+    "security.max_expand_items",
+    "assistant.daily_messages",
+    "assistant.daily_tokens",
+    "assistant.daily_cost_usd",
+    "assistant.max_images",
+    "assistant.max_image_mb",
+    "assistant.max_image_pixels",
+    "assistant.max_tiles_per_image",
+    "assistant.max_tiles_total",
+    "assistant.max_message_chars",
+    "assistant.max_history_messages",
+    "assistant.max_chat_messages",
+    "assistant.max_stored_messages",
+    "assistant.image_retention_hours",
+    "assistant.max_task_storage_mb",
 }
 
 
@@ -117,7 +158,7 @@ async def env(hub_env, monkeypatch, tmp_path) -> AsyncIterator[dict[str, Any]]:
             yield {"admin": admin, "client": client, "app": app, "config": config}
 
 
-async def _regular(env: dict[str, Any], username: str = "anna", password: str = "secret1") -> tuple[str, str]:
+async def _regular(env: dict[str, Any], username: str = "anna", password: str = "SecretPass-2027!") -> tuple[str, str]:
     inv = (await env["admin"].post("/api/admin/invites", json={"note": username})).json()
     async with env["client"]() as c:
         r = await c.post("/api/auth/register", json={"code": inv["code"], "username": username, "password": password})
@@ -125,7 +166,7 @@ async def _regular(env: dict[str, Any], username: str = "anna", password: str = 
     return username, password
 
 
-async def _create_admin(username: str = "boss", password: str = "bosspw1") -> None:
+async def _create_admin(username: str = "boss", password: str = "BossPass-2027!1") -> None:
     from app.db import session_scope
     from app.models import User
     from app.passwords import hash_password
@@ -231,6 +272,8 @@ async def test_get_returns_allowlist_with_sources_and_metadata(env):
         {"id": "mixes", "title": "Миксы и рекомендации"},
         {"id": "analytics", "title": "Аналитика"},
         {"id": "jobs", "title": "Задачи"},
+        {"id": "security", "title": "Безопасность и лимиты"},
+        {"id": "assistant", "title": "Ассистент"},
     ]
     section_ids = {section["id"] for section in body["sections"]}
     assert len(section_ids) == len(body["sections"])
@@ -269,6 +312,8 @@ def test_all_fields_have_known_section_and_stable_order():
         "mixes",
         "analytics",
         "jobs",
+        "security",
+        "assistant",
     ]
     assert all(section.title for section in instance_settings.SECTIONS)
     for field in instance_settings.FIELDS:
@@ -535,9 +580,9 @@ async def test_history_audit_pagination_actor_snapshot_and_no_secrets(env, monke
         assert OIDC_SECRET not in str(row.changes) and OIDC_SECRET not in str(row.snapshot)
 
     # the actor's username snapshot survives deletion of the account
-    await _create_admin("boss", "bosspw1")
+    await _create_admin("boss", "BossPass-2027!1")
     async with env["client"]() as boss:
-        await boss.post("/api/auth/login", json={"username": "boss", "password": "bosspw1"})
+        await boss.post("/api/auth/login", json={"username": "boss", "password": "BossPass-2027!1"})
         r = await boss.put(
             "/api/admin/settings",
             json={"revision": 2, "changes": {"postcheck.silence_warn_s": 1.0}, "comment": "от boss"},
@@ -557,7 +602,7 @@ async def test_concurrency_and_repeat_return_409(env):
     c2 = env["client"]()
     async with c1, c2:
         for c in (c1, c2):
-            r = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+            r = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
             assert r.status_code == 200, r.text
         r1, r2 = await asyncio.gather(
             c1.put(

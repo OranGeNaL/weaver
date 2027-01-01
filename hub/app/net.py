@@ -174,6 +174,7 @@ def make_client(
     timeout: float = 30,
     proxy_hosts: set[str] | None = None,
     http2: bool = True,
+    follow_redirects: bool = False,
 ) -> httpx.AsyncClient:
     """Proxy configured host trees; a wildcard alone selects the proxy for every request."""
     s = get_settings()
@@ -189,7 +190,7 @@ def make_client(
     return httpx.AsyncClient(
         headers=h,
         timeout=httpx.Timeout(timeout, connect=15),
-        follow_redirects=True,
+        follow_redirects=follow_redirects,
         http2=http2,
         # Env mounts for specific schemes or NO_PROXY can outrank a catch-all mount.
         trust_env=not (s.outbound_proxy and "*" in hosts),

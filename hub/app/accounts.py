@@ -11,8 +11,6 @@ import hmac
 import logging
 import re
 import secrets
-import time
-from collections import deque
 from datetime import timedelta
 from typing import Any
 
@@ -20,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import auth, mailer
+from app import auth, mailer, rate_limits
 from app.config import get_settings
 from app.db import session_scope
 from app.google_auth import GoogleTokenError, verify_id_token
@@ -33,12 +31,6 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I: the code is r
 CODE_LEN = 8
 # letters of any script, digits, "._-": the name is typed in the player too
 USERNAME_RE = re.compile(r"^[\w.\-]{2,32}$")
-MIN_PASSWORD = 6
-
-# Wrong codes: the codes are long enough, this only keeps a guesser from trying for long
-_FAIL_WINDOW_S = 600
-_FAIL_LIMIT = 30
-_failures: deque[float] = deque()
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 EMAIL_RESEND_S = 60  # a new letter to the same address
@@ -78,23 +70,14 @@ async def create_invite(s: AsyncSession, admin: User, note: str, days: int | Non
     return inv
 
 
-def _check_rate() -> None:
-    now = time.monotonic()
-    while _failures and now - _failures[0] > _FAIL_WINDOW_S:
-        _failures.popleft()
-    if len(_failures) >= _FAIL_LIMIT:
-        raise HTTPException(429, "Слишком много попыток. Подождите несколько минут")
-
-
 def _fail(status: int, detail: str) -> HTTPException:
-    _failures.append(time.monotonic())
     return HTTPException(status, detail)
 
 
-def check_new_account(username: str, password: str) -> None:
+def check_new_account(username: str, password: str, email: str | None = None) -> None:
     if not USERNAME_RE.match(username):
         raise HTTPException(400, "Имя: от 2 до 32 букв или цифр, можно «.», «_», «-», без пробелов")
-    check_password_policy(username, password)
+    check_password_policy(username, password, email)
 
 
 async def _check_name_free(s: AsyncSession, username: str) -> None:
@@ -157,9 +140,24 @@ async def register(
     password: str,
     device_id: str,
     google: dict[str, Any] | None = None,
+    client_ip: str = "unknown",
 ) -> auth.AuthResult:
     """Creates a local Hub account for an unused invite and signs in."""
-    _check_rate()
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(
+        f"register:ip:{client_ip}",
+        cfg.register_ip_limit,
+        cfg.register_ip_window_s,
+        detail="Слишком много попыток регистрации. Попробуйте позже.",
+    )
+    norm = normalize_code(code)
+    if norm:
+        await rate_limits.enforce(
+            f"register:invite:{norm}",
+            cfg.register_invite_limit,
+            cfg.register_invite_window_s,
+            detail="Слишком много попыток с этим кодом приглашения.",
+        )
     username = username.strip()
     check_new_account(username, password)
     inv = await _consume_invite(s, code)
@@ -196,18 +194,34 @@ async def _check_email_free(s: AsyncSession, email: str) -> None:
         raise HTTPException(409, "С этой почтой аккаунт уже есть — войдите в него")
 
 
-async def send_email_code(email: str) -> int:
+async def send_email_code(email: str, client_ip: str = "unknown") -> int:
     """Sends a registration code to the address; returns the seconds before another letter may be asked for.
-    The letter goes out after the commit: SMTP takes seconds, the database is not held for them."""
+    Response is uniform for existing and free addresses (anti-enumeration); existing addresses get no letter."""
     _check_email_signup()
     email = normalize_email(email)
     if len(email) > 320 or not EMAIL_RE.match(email):
         raise HTTPException(400, "Проверьте адрес почты")
     settings = get_settings()
+    cfg = settings.cfg.security
+    await rate_limits.enforce(
+        f"email:ip:{client_ip}:h",
+        cfg.email_ip_limit,
+        cfg.email_ip_window_s,
+        detail="Слишком много запросов кода. Попробуйте позже.",
+    )
+    await rate_limits.enforce(
+        f"email:ip:{client_ip}:d",
+        cfg.email_ip_daily_limit,
+        86400,
+        detail="Слишком много запросов кода. Попробуйте завтра.",
+    )
     code = f"{secrets.randbelow(10**6):06d}"
     now = utcnow()
+    existing = False
     async with session_scope() as s:
-        await _check_email_free(s, email)
+        existing = (await s.execute(select(User.id).where(User.email == email))).first() is not None
+        if existing:
+            return EMAIL_RESEND_S
         recent = list(
             (
                 await s.execute(
@@ -255,40 +269,60 @@ async def send_email_code(email: str) -> int:
 
 
 async def register_by_email(
-    s: AsyncSession, email: str, code: str, username: str, password: str, device_id: str
+    s: AsyncSession,
+    email: str,
+    code: str,
+    username: str,
+    password: str,
+    device_id: str,
+    client_ip: str = "unknown",
 ) -> auth.AuthResult:
     """Creates a local Hub account for an address confirmed by the code from its letter and signs in."""
     _check_email_signup()
-    _check_rate()
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(
+        f"register:ip:{client_ip}",
+        cfg.register_ip_limit,
+        cfg.register_ip_window_s,
+        detail="Слишком много попыток регистрации. Попробуйте позже.",
+    )
     email, username = normalize_email(email), username.strip()
-    check_new_account(username, password)
-    row = (
-        await s.execute(
-            select(EmailCode)
-            .where(EmailCode.email == email, EmailCode.used_at.is_(None))
-            .order_by(EmailCode.id.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if row is None or row.expires_at < utcnow():
-        raise _fail(400, "Код устарел или уже использован: запросите новое письмо")
-    if not hmac.compare_digest(row.code_hash, _code_hash(email, re.sub(r"\D", "", code))):
-        left = EMAIL_ATTEMPTS - row.attempts - 1
-        async with session_scope() as w:  # counted although this request's own transaction rolls back
+    check_new_account(username, password, email)
+    now = utcnow()
+    # Atomic attempt increment under a row lock; committed before comparison so failures persist.
+    async with session_scope() as w:
+        row = (
             await w.execute(
-                update(EmailCode)
-                .where(EmailCode.id == row.id)
-                .values(attempts=EmailCode.attempts + 1, used_at=utcnow() if left <= 0 else None)
+                select(EmailCode)
+                .where(EmailCode.email == email, EmailCode.used_at.is_(None))
+                .order_by(EmailCode.id.desc())
+                .limit(1)
+                .with_for_update()
             )
+        ).scalar_one_or_none()
+        if row is None or row.expires_at < now or row.attempts >= EMAIL_ATTEMPTS:
+            raise _fail(400, "Код устарел или уже использован: запросите новое письмо")
+        new_attempts = row.attempts + 1
+        row.attempts = new_attempts
+        row_id = row.id
+        row_hash = row.code_hash
+        if new_attempts >= EMAIL_ATTEMPTS:
+            pass  # marked used below if this attempt is wrong
+    provided = _code_hash(email, re.sub(r"\D", "", code))
+    matches = hmac.compare_digest(row_hash.encode("utf-8"), provided.encode("utf-8"))
+    if not matches:
+        left = EMAIL_ATTEMPTS - new_attempts
+        if left <= 0:
+            async with session_scope() as w:
+                await w.execute(update(EmailCode).where(EmailCode.id == row_id).values(used_at=utcnow()))
         raise _fail(
             400, f"Неверный код: осталось попыток — {left}" if left > 0 else "Неверный код. Запросите новое письмо"
         )
     await _check_email_free(s, email)
     await _check_name_free(s, username)
-    # Taken first, as an invite is: a second registration with the same letter finds it used.
     res = await s.execute(
         update(EmailCode)
-        .where(EmailCode.id == row.id, EmailCode.used_at.is_(None))
+        .where(EmailCode.id == row_id, EmailCode.used_at.is_(None))
         .values(used_at=utcnow())
         .returning(EmailCode.id)
     )
@@ -366,6 +400,7 @@ async def oidc_login(
     *,
     invite: str | None = None,
     username: str | None = None,
+    client_ip: str = "unknown",
 ) -> auth.AuthResult:
     """Sign-in through an external provider: the linked account, or a new one with an active invite.
 
@@ -380,7 +415,21 @@ async def oidc_login(
             "Этот внешний аккаунт ещё не привязан. Введите код приглашения, "
             "а если аккаунт уже есть — войдите паролем и привяжите его в настройках",
         )
-    _check_rate()
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(
+        f"register:ip:{client_ip}",
+        cfg.register_ip_limit,
+        cfg.register_ip_window_s,
+        detail="Слишком много попыток регистрации. Попробуйте позже.",
+    )
+    norm = normalize_code(invite)
+    if norm:
+        await rate_limits.enforce(
+            f"register:invite:{norm}",
+            cfg.register_invite_limit,
+            cfg.register_invite_window_s,
+            detail="Слишком много попыток с этим кодом приглашения.",
+        )
     inv = await _consume_invite(s, invite)
     wanted = (username or "").strip() or username_from_claims(claims)
     if username and not USERNAME_RE.match(username.strip()):
@@ -450,11 +499,18 @@ async def _google_claims(id_token: str) -> dict[str, Any]:
 
 
 async def google_login(
-    s: AsyncSession, id_token: str, code: str | None, username: str | None, device_id: str
+    s: AsyncSession,
+    id_token: str,
+    code: str | None,
+    username: str | None,
+    device_id: str,
+    client_ip: str = "unknown",
 ) -> auth.AuthResult:
     """Sign-in with a Google ID token (the app gets it from Credential Manager): linked account or invite."""
     claims = await _google_claims(id_token)
-    return await oidc_login(s, "google", GOOGLE_ISSUER, claims, device_id, invite=code, username=username)
+    return await oidc_login(
+        s, "google", GOOGLE_ISSUER, claims, device_id, invite=code, username=username, client_ip=client_ip
+    )
 
 
 async def link_google(s: AsyncSession, user: User, id_token: str) -> User:

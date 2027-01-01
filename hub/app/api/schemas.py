@@ -560,12 +560,13 @@ class DownloadTrackIn(BaseModel):
     explicit: bool | None = None
     version: str | None = None
     catalog_ref: str | None = None  # "dz:123" track ref (gives album/tags)
-    candidate: Candidate | None = None  # user picked this exact file (provider search)
+    candidate: Candidate | None = None  # legacy selector: server re-resolves provider+provider_id
+    candidate_token: str | None = None  # signed server candidate (preferred)
 
 
 class DownloadIn(BaseModel):
-    items: list[DownloadTrackIn] = []
-    track_refs: list[str] = []
+    items: list[DownloadTrackIn] = Field(default_factory=list, max_length=100)
+    track_refs: list[str] = Field(default_factory=list, max_length=100)
     album_ref: str | None = None
     artist_ref: str | None = None  # whole discography
     record_types: list[str] = ["album", "single", "ep"]  # for artist_ref
@@ -601,6 +602,7 @@ class ListenOut(BaseModel):
     page_url: str | None = None
     uid: str | None = None  # "library": the Hub track uid (`lib:<uid>` in this PWA)
     stream_url: str  # audio with Range support, same session cookie
+    candidate_token: str | None = None  # signed candidate for downloading what was listened to
 
 
 class ListenPrefetchIn(BaseModel):
@@ -940,6 +942,7 @@ class HealthOut(BaseModel):
         "smart_shuffle_v1",
         "hub_library_v1",
         "hub_liked_v1",
+        "library_admin_edit_v1",
     ]
 
 

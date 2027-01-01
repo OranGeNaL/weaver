@@ -6,6 +6,7 @@ import hmac
 import logging
 import os
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -13,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 import numpy as np
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 
 from . import audio
@@ -24,7 +25,7 @@ from .worker import Engine
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-MAX_ITEMS = 5000
+MAX_ITEMS = 5000  # hard schema cap; runtime limit comes from settings.max_items
 MOVED_TO_HUB = "эндпоинт перенесён в Hub"
 
 
@@ -88,11 +89,16 @@ def known_dim(settings: Settings) -> int:
 
 def create_app(settings: Settings | None = None, factory: Callable[[Settings], Model] = load_model) -> FastAPI:
     settings = settings or Settings()
+    if not settings.token:
+        raise RuntimeError("EMBEDDER_TOKEN is required")
+
+    rate_hits: dict[str, deque[float]] = {}
+    rate_lock = asyncio.Lock()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = Engine(settings, factory, name=model_name(settings))
-        client = httpx.AsyncClient(timeout=settings.download_timeout_s, follow_redirects=True)
+        client = httpx.AsyncClient(timeout=settings.download_timeout_s, follow_redirects=False)
         # the sample rate is the model's; known without loading it
         sr = 8000 if settings.model == "fake" else 24000
         app.state.engine, app.state.client, app.state.sr = engine, client, sr
@@ -124,9 +130,23 @@ def create_app(settings: Settings | None = None, factory: Callable[[Settings], M
 
     app = FastAPI(title="Weaver embedder", lifespan=lifespan)
 
-    def auth(authorization: Annotated[str | None, Header()] = None) -> None:
-        if settings.token and not hmac.compare_digest(authorization or "", f"Bearer {settings.token}"):
-            raise HTTPException(401, "неверный токен")
+    async def auth(
+        request: Request,
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> None:
+        expected = f"Bearer {settings.token}".encode()
+        got = (authorization or "").encode()
+        if not hmac.compare_digest(got, expected):
+            raise HTTPException(401, "неверный токен", headers={"WWW-Authenticate": "Bearer"})
+        key = authorization or "anon"
+        now = time.monotonic()
+        async with rate_lock:
+            q = rate_hits.setdefault(key, deque())
+            while q and now - q[0] >= 60:
+                q.popleft()
+            if len(q) >= settings.rate_per_min:
+                raise HTTPException(429, "Слишком много запросов. Попробуйте позже.", headers={"Retry-After": "60"})
+            q.append(now)
 
     def state():
         return app.state
@@ -134,7 +154,7 @@ def create_app(settings: Settings | None = None, factory: Callable[[Settings], M
     def moved() -> None:
         raise HTTPException(410, MOVED_TO_HUB)
 
-    @app.get("/healthz")
+    @app.get("/healthz", dependencies=[Depends(auth)])
     async def healthz(st=Depends(state)):
         e: Engine = st.engine
         return {
@@ -151,6 +171,8 @@ def create_app(settings: Settings | None = None, factory: Callable[[Settings], M
 
     @app.post("/v2/compute", response_model=ComputeOut, dependencies=[Depends(auth)])
     async def compute(body: ComputeIn, st=Depends(state)):
+        if len(body.items) > settings.max_items:
+            raise HTTPException(413, f"Слишком много элементов: не более {settings.max_items}")
         e: Engine = st.engine
         outcomes: list[tuple[int, str, str | None, str | None]] = []
         # (index, key, kind/source or None, error)
@@ -182,9 +204,10 @@ def create_app(settings: Settings | None = None, factory: Callable[[Settings], M
                         music_root=settings.music_root,
                         sr=st.sr,
                         clip_s=settings.clip_s,
-                        max_bytes=settings.max_download_mb * 2**20,
+                        max_bytes=min(settings.max_download_mb, settings.max_total_mb) * 2**20,
                         token=settings.media_blob_token,
                         hub_url=settings.hub_internal_url,
+                        settings=settings,
                     )
                 except AudioError as ex:
                     return ex

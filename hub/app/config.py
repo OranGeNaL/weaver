@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -113,6 +113,71 @@ class JobsCfg(BaseModel):
 class UploadsCfg(BaseModel):
     max_file_mb: int = 500
     extensions: list[str] = ["mp3", "m4a", "aac", "flac", "ogg", "opus", "wav"]
+    max_files_per_request: int = 20
+    max_request_mb: int = 2048
+    staging_mb_per_user: int = 2048
+    staging_ttl_hours: int = 24
+    cover_max_mb: int = 20
+
+
+class SecurityCfg(BaseModel):
+    """Operational security limits (HTTP, rate limits, storage, headers)."""
+
+    max_json_body_mb: int = 2
+    max_image_pixels: int = 50_000_000
+    healthz_cache_s: int = 30
+    login_ip_limit: int = 20
+    login_ip_window_s: int = 300
+    login_account_limit: int = 30
+    login_account_window_s: int = 900
+    password_check_limit: int = 5
+    password_check_window_s: int = 900
+    register_ip_limit: int = 10
+    register_ip_window_s: int = 3600
+    register_invite_limit: int = 10
+    register_invite_window_s: int = 3600
+    email_ip_limit: int = 5
+    email_ip_window_s: int = 3600
+    email_ip_daily_limit: int = 20
+    oidc_start_ip_limit: int = 20
+    oidc_start_ip_window_s: int = 600
+    uploads_limit: int = 30
+    uploads_window_s: int = 3600
+    downloads_limit: int = 30
+    downloads_window_s: int = 60
+    listen_limit: int = 120
+    listen_window_s: int = 60
+    prefetch_limit: int = 30
+    prefetch_window_s: int = 60
+    search_limit: int = 60
+    search_window_s: int = 60
+    healthz_limit: int = 60
+    healthz_window_s: int = 60
+    embedder_limit: int = 120
+    embedder_window_s: int = 60
+    max_download_items: int = 100
+    max_download_active: int = 50
+    max_expand_items: int = 200
+    cover_max_bytes_mb: int = 20
+
+
+class AssistantCfg(BaseModel):
+    """Assistant message/token/cost/image limits and retention."""
+
+    daily_messages: int = 5
+    daily_tokens: int = 2_000_000
+    daily_cost_usd: float = 2.0
+    max_images: int = 15
+    max_image_mb: int = 15
+    max_image_pixels: int = 20_000_000
+    max_tiles_per_image: int = 8
+    max_tiles_total: int = 16
+    max_message_chars: int = 5000
+    max_history_messages: int = 20
+    max_chat_messages: int = 50
+    max_stored_messages: int = 100
+    image_retention_hours: int = 24
+    max_task_storage_mb: int = 200
 
 
 class LibraryCfg(BaseModel):
@@ -189,6 +254,8 @@ class AppConfig(BaseModel):
     catalog: CatalogCfg = CatalogCfg()
     jobs: JobsCfg = JobsCfg()
     uploads: UploadsCfg = UploadsCfg()
+    security: SecurityCfg = SecurityCfg()
+    assistant: AssistantCfg = AssistantCfg()
     library: LibraryCfg = LibraryCfg()
     mixes: MixesCfg = MixesCfg()
     analytics: AnalyticsCfg = AnalyticsCfg()
@@ -300,8 +367,18 @@ class Settings(BaseSettings):
     # address the embedder uses for the blob fallback inside the compose network (PUBLIC_HUB_URL may be external)
     hub_internal_url: str = "http://hub:8080"
 
+    # security / deployment knobs
+    allow_insecure_http: bool = False
+    trusted_forwarded_ips: str = "127.0.0.1"
+    enable_api_docs: bool = False
+    backup_age_recipient: str = ""
+    backup_age_identity: str = ""
+    embedder_allowed_url_hosts: str = "hub,rustfs,*.dzcdn.net"
+    oidc_allow_http: bool = False
+    oidc_allowed_hosts: str = ""
     # set by tests to skip background workers / scheduled tasks
     disable_background: bool = False
+    backups_dir: Path = Path("")
 
     cfg: AppConfig = Field(default_factory=AppConfig)
 
@@ -319,9 +396,11 @@ class Settings(BaseSettings):
         """Legacy trash folder; storage trash is `tracks.deleted_at` now."""
         return self.music_root / ".trash"
 
-    @property
-    def backups_dir(self) -> Path:
-        return self.music_root / ".backups"
+    @model_validator(mode="after")
+    def _default_paths(self) -> Settings:
+        if str(self.backups_dir) in ("", "."):
+            self.backups_dir = self.music_root / ".backups"
+        return self
 
     @property
     def objects_dir(self) -> Path:

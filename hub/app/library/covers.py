@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import warnings
 from pathlib import Path
 
 from sqlalchemy import select
@@ -19,12 +20,18 @@ from app.storage import backend, blobs, cache
 def _resize(data: bytes, size: int) -> bytes:
     from PIL import Image
 
-    with Image.open(io.BytesIO(data)) as im:
-        im = im.convert("RGB")
-        im.thumbnail((size, size))
-        out = io.BytesIO()
-        im.save(out, "JPEG", quality=85)
-        return out.getvalue()
+    Image.MAX_IMAGE_PIXELS = get_settings().cfg.security.max_image_pixels
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as im:
+                im = im.convert("RGB")
+                im.thumbnail((size, size))
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=85)
+                return out.getvalue()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError) as e:
+        raise ValueError(f"invalid cover image: {e}") from e
 
 
 def _cache_path(sha: str, size: int) -> Path:

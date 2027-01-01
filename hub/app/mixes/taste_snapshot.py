@@ -144,7 +144,7 @@ async def load_snapshot(session, user_id: int, *, now: datetime) -> TasteSnapsho
     pairs.update((x.ref, None) for x in dislikes if not getattr(x, "artist_ref", None))
     await ids.prime(pairs)
     for ref, nd in pairs:
-        ref, nd = await ids.complete(ref, nd)
+        ref, nd = await ids.complete(ref, nd, strict=False)
         if ref and nd:
             subjects.append(Subject("track", (f"ref:{ref}", f"uid:{nd}"), ref, nd))
     index = AliasIndex(rows, cast("Iterable[Any]", subjects))

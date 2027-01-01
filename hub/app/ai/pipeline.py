@@ -45,6 +45,13 @@ def task_dir(task_id: int) -> Path:
     return d
 
 
+def discard_task_dir(task_id: int) -> None:
+    import shutil
+
+    d = get_settings().data_dir / "assistant" / str(task_id)
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def task_out(t: AssistantTask, *, with_rows: bool = True) -> AssistantTaskOut:
     ex = t.extraction_json or {}
     res = t.resolution_json or {}
@@ -369,6 +376,7 @@ async def handle_assistant_task(job: Job) -> None:
                 cands[str(row.index)] = cj
     if not rows:
         await set_task(task_id, status="failed", error="Не удалось распознать ни одного трека")
+        discard_task_dir(task_id)
         return
     resolution = {
         "rows": [r.model_dump(mode="json") for r in rows],
@@ -379,11 +387,14 @@ async def handle_assistant_task(job: Job) -> None:
     await set_task(
         task_id, status="awaiting_confirmation", resolution_json=resolution, confirm_token=secrets.token_urlsafe(16)
     )
+    discard_task_dir(task_id)
 
 
 @on_final_failure("assistant_task")
 async def _assistant_failed(job: Job, exc: Exception) -> None:
-    await set_task(int(job.payload_json["task_id"]), status="failed", error=str(exc)[:500])
+    task_id = int(job.payload_json["task_id"])
+    await set_task(task_id, status="failed", error=str(exc)[:500])
+    discard_task_dir(task_id)
 
 
 # --- confirmation ------------------------------------------------------------------------------------

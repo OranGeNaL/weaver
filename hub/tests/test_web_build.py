@@ -38,5 +38,5 @@ def test_healthz_reports_web_build(tmp_path, monkeypatch):
     (tmp_path / "index.html").write_text(INDEX.format(id="b1"), encoding="utf-8")
 
     monkeypatch.setattr(system, "get_settings", lambda: SimpleNamespace(static_dir=tmp_path))
-    out = asyncio.run(system.healthz())
+    out = asyncio.run(system.healthz(None))  # pyright: ignore[reportArgumentType]
     assert out.ok and out.web_build == "b1"

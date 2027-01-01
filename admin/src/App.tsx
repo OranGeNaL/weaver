@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, api, errorMessage } from './api/client';
 import type { AdminSettingOut, AdminSettingsHistoryOut, AdminSettingsOut, MeOut } from './api/types';
 import { SettingCard } from './components/SettingCard';
@@ -17,7 +17,7 @@ function matchesSearch(setting: AdminSettingOut, needle: string, sectionTitle: s
   );
 }
 
-export function App() {
+function AppInner() {
   const route = useRoute();
   const [me, setMe] = useState<MeOut | null | undefined>(undefined);
   const [bootError, setBootError] = useState<string>();
@@ -537,5 +537,45 @@ export function App() {
         </section>
       </main>
     </div>
+  );
+}
+
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div style={{ maxWidth: 520, margin: '4rem auto', padding: '0 1rem', textAlign: 'center' }}>
+          <h1 style={{ fontSize: '1.25rem', marginBottom: '0.75rem' }}>Не удалось открыть раздел</h1>
+          <p style={{ marginBottom: '1rem', opacity: 0.8 }}>
+            Произошла ошибка при отображении страницы. Вернитесь к настройкам и попробуйте снова.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.location.hash = '#/settings';
+              this.setState({ failed: false });
+            }}
+          >
+            Вернуться к настройкам
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export function App() {
+  return (
+    <ErrorBoundary>
+      <AppInner />
+    </ErrorBoundary>
   );
 }

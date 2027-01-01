@@ -7,7 +7,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import accounts, auth, bootstrap, mailer, oidc, tokens
+from app import accounts, auth, bootstrap, mailer, oidc, rate_limits, tokens
 from app.api.schemas import (
     AuthOptionsOut,
     AuthSessionOut,
@@ -29,6 +29,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.models import OAuthLink, User
 from app.passwords import check_password_policy, hash_password, verify_password
+from app.rate_limits import request_client_ip
 from app.security import decrypt, encrypt
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -78,7 +79,9 @@ async def options():
 async def login(
     body: LoginIn, request: Request, response: Response, s: AsyncSession = Depends(get_session, scope="function")
 ):
-    result = await auth.password_login(s, body.username, body.password, _device(request))
+    result = await auth.password_login(
+        s, body.username, body.password, _device(request), client_ip=request_client_ip(request)
+    )
     _signed_in(request, response, result)
     return await me_out(s, result.user)
 
@@ -106,14 +109,16 @@ async def bootstrap_admin(
 async def register(
     body: RegisterIn, request: Request, response: Response, s: AsyncSession = Depends(get_session, scope="function")
 ):
-    result = await accounts.register(s, body.code, body.username, body.password, _device(request))
+    result = await accounts.register(
+        s, body.code, body.username, body.password, _device(request), client_ip=request_client_ip(request)
+    )
     _signed_in(request, response, result)
     return await me_out(s, result.user)
 
 
 @router.post("/email/code", response_model=EmailCodeOut)
-async def email_code(body: EmailCodeIn):
-    return EmailCodeOut(resend_in=await accounts.send_email_code(body.email))
+async def email_code(body: EmailCodeIn, request: Request):
+    return EmailCodeOut(resend_in=await accounts.send_email_code(body.email, client_ip=request_client_ip(request)))
 
 
 @router.post("/email/register", response_model=MeOut)
@@ -123,7 +128,15 @@ async def email_register(
     response: Response,
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
-    result = await accounts.register_by_email(s, body.email, body.code, body.username, body.password, _device(request))
+    result = await accounts.register_by_email(
+        s,
+        body.email,
+        body.code,
+        body.username,
+        body.password,
+        _device(request),
+        client_ip=request_client_ip(request),
+    )
     _signed_in(request, response, result)
     return await me_out(s, result.user)
 
@@ -138,14 +151,26 @@ async def change_password(
 ):
     """A new password in place of the current one (or the first one, for an OIDC-only account)."""
     if user.password_hash:
+        cfg = get_settings().cfg.security
+        await rate_limits.enforce(
+            f"password:check:{user.id}",
+            cfg.password_check_limit,
+            cfg.password_check_window_s,
+            detail="Слишком много попыток смены пароля. Попробуйте позже.",
+        )
         if not body.current_password or not verify_password(user.password_hash, body.current_password):
             raise HTTPException(401, "Текущий пароль неверен")
-    check_password_policy(user.username, body.new_password)
+    check_password_policy(user.username, body.new_password, user.email)
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
-    family = await tokens.current_family(s, request.cookies.get(tokens.REFRESH_COOKIE))
-    await tokens.revoke_other_sessions(s, user.id, family)
+    await tokens.revoke_other_sessions(s, user.id, None)
+    device = _device(request)
+    pair = await tokens.issue_pair(s, user, device)
     await s.flush()
+    result = auth.AuthResult(
+        user=user, access=pair.access, refresh=pair.refresh, device_id=device, family_id=pair.family_id
+    )
+    _signed_in(request, response, result)
     return await me_out(s, user)
 
 
@@ -233,6 +258,13 @@ async def oidc_start(
     """Starts an Authorization Code + PKCE flow: redirects to the provider with state/nonce in a pending cookie."""
     if mode == "link" and user is None:
         raise HTTPException(401, "Требуется вход")
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(
+        f"oidc:start:{request_client_ip(request)}",
+        cfg.oidc_start_ip_limit,
+        cfg.oidc_start_ip_window_s,
+        detail="Слишком много попыток входа через OIDC. Попробуйте позже.",
+    )
     p = oidc.provider(provider)
     pending, _ = oidc.new_pending(p, mode, invite)
     settings = get_settings()
@@ -315,7 +347,15 @@ async def _finish_oidc(
         user = await _required_user(request, s)
         await accounts.link_oidc(s, user, p.name, p.issuer, claims)
         return await auth.sign_in_user(s, user, _device(request))
-    return await accounts.oidc_login(s, provider, p.issuer, claims, _device(request), invite=pending.invite)
+    return await accounts.oidc_login(
+        s,
+        provider,
+        p.issuer,
+        claims,
+        _device(request),
+        invite=pending.invite,
+        client_ip=request_client_ip(request),
+    )
 
 
 def _pending(request: Request, provider: str) -> oidc.Pending:
@@ -338,7 +378,9 @@ def _pending(request: Request, provider: str) -> oidc.Pending:
 async def google(
     body: GoogleIn, request: Request, response: Response, s: AsyncSession = Depends(get_session, scope="function")
 ):
-    result = await accounts.google_login(s, body.id_token, body.code, body.username, _device(request))
+    result = await accounts.google_login(
+        s, body.id_token, body.code, body.username, _device(request), client_ip=request_client_ip(request)
+    )
     _signed_in(request, response, result)
     return await me_out(s, result.user)
 

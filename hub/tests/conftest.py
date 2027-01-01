@@ -130,10 +130,10 @@ def hub_env(db_url: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator:
     monkeypatch.setenv("ENVIRONMENT", "development")
     monkeypatch.setenv("MEDIA_BLOB_TOKEN", "test-blob-token")
     monkeypatch.setenv("HUB_SECRET_KEY", Fernet.generate_key().decode())
-    monkeypatch.setenv("JWT_SIGNING_KEY", "test-jwt-signing-key")
+    monkeypatch.setenv("JWT_SIGNING_KEY", "test-jwt-signing-key-0123456789abcdef0123456789")
     # the first administrator comes from the environment (no `admin/admin` default anywhere)
     monkeypatch.setenv("ADMIN_USERNAME", "admin")
-    monkeypatch.setenv("ADMIN_PASSWORD", "adminpw")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminPass-2027!")
     monkeypatch.setenv("ADMIN_PASSWORD_HASH", "")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_TOKEN", "")
     monkeypatch.setenv("DISABLE_BACKGROUND", "true")
@@ -149,20 +149,25 @@ def hub_env(db_url: str, tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator:
 
 
 def _clear_caches() -> None:
-    from app import accounts, config, google_auth, oidc, security, storage
+    from app import config, google_auth, oidc, security, storage
     from app.mixes import sources, wave
     from app.providers import ytdlp
 
     config.get_settings.cache_clear()
     storage.reset()
     security._fernet.cache_clear()
-    accounts._failures.clear()
     google_auth._keys.clear()
     oidc._docs.clear()
     oidc._keys.clear()
     ytdlp._media_hosts.clear()
     sources._lastfm_limiter = None
     wave._rt.clear()
+    try:
+        from app.api import system
+
+        system.reset_storage_health_cache()
+    except Exception:
+        pass
 
 
 def pytest_collection_modifyitems(config, items):

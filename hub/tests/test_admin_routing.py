@@ -131,10 +131,11 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
     engine = sa.create_engine(url)
     try:
         command.upgrade(cfg, "head")
-        # The newest head is the OIDC providers migration; -1 drops only its three tables.
+        # The newest head is the security hardening migration; -1 drops its new objects only.
         command.downgrade(cfg, "-1")
         tables = set(inspect(engine).get_table_names())
-        assert not {"oidc_providers", "oidc_providers_state", "oidc_provider_history"} & tables
+        assert not {"rate_limits", "library_audit"} & tables
+        assert {"oidc_providers", "oidc_providers_state", "oidc_provider_history"} <= tables
         assert {"instance_settings_state", "instance_settings_overrides", "instance_settings_history"} <= tables
         command.upgrade(cfg, "head")
         # The merge revision m4a7d2e9c1b3 has two parents; a relative -1 walk is ambiguous by design.

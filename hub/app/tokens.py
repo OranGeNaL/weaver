@@ -16,7 +16,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select, true, update
+from sqlalchemy import delete, func, select, true, update
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,7 +82,7 @@ def _sign(signing_input: bytes) -> str:
     return _b64(hmac.new(_signing_key(), signing_input, hashlib.sha256).digest())
 
 
-def issue_access(user: User, now: datetime | None = None) -> str:
+def issue_access(user: User, family_id: str | None = None, now: datetime | None = None) -> str:
     """A signed access JWT for the user: identification only, the role is re-checked against the database."""
     now = now or utcnow()
     header = {"alg": JWT_ALG, "typ": "JWT", "kid": JWT_KID}
@@ -93,6 +93,8 @@ def issue_access(user: User, now: datetime | None = None) -> str:
         "jti": secrets.token_urlsafe(16),
         "role": "admin" if user.is_admin else "user",
     }
+    if family_id is not None:
+        claims["fid"] = family_id
     signing_input = f"{_b64(json.dumps(header, separators=(',', ':')).encode())}."
     signing_input += _b64(json.dumps(claims, separators=(",", ":")).encode())
     return f"{signing_input}.{_sign(signing_input.encode('ascii'))}"
@@ -142,7 +144,7 @@ async def issue_pair(s: AsyncSession, user: User, device_id: str, family_id: str
     refresh, row = _new_token_row(user, device_id, family, now)
     s.add(row)
     await s.flush()
-    return Pair(access=issue_access(user, now), refresh=refresh, family_id=family)
+    return Pair(access=issue_access(user, family, now), refresh=refresh, family_id=family)
 
 
 async def _lock_rows(s: AsyncSession, *conditions) -> None:
@@ -157,29 +159,29 @@ async def _lock_rows(s: AsyncSession, *conditions) -> None:
 
 async def revoke_family(s: AsyncSession, family_id: str, keep_device: str | None = None) -> None:
     """Revokes every refresh token of the session (and drops what rotation kept for replays)."""
+    now = utcnow()
     await _lock_rows(s, RefreshToken.family_id == family_id)
     await s.execute(
         update(RefreshToken)
         .where(
             RefreshToken.family_id == family_id,
-            RefreshToken.revoked_at.is_(None),
             true() if keep_device is None else RefreshToken.device_id != keep_device,
         )
-        .values(revoked_at=utcnow(), replacement_enc=None)
+        .values(revoked_at=func.coalesce(RefreshToken.revoked_at, now), replacement_enc=None, rotated_at=None)
     )
 
 
 async def revoke_other_sessions(s: AsyncSession, user_id: int, keep_family: str | None) -> None:
     """Revokes every session of the user except `keep_family` (a password change, a CLI reset)."""
+    now = utcnow()
     await _lock_rows(s, RefreshToken.user_id == user_id)
     await s.execute(
         update(RefreshToken)
         .where(
             RefreshToken.user_id == user_id,
-            RefreshToken.revoked_at.is_(None),
             true() if keep_family is None else RefreshToken.family_id != keep_family,
         )
-        .values(revoked_at=utcnow(), replacement_enc=None)
+        .values(revoked_at=func.coalesce(RefreshToken.revoked_at, now), replacement_enc=None, rotated_at=None)
     )
 
 
@@ -219,7 +221,7 @@ async def rotate(s: AsyncSession, refresh_token: str, device_id: str) -> tuple[P
         except UnreadableReplacement as e:
             # HUB_SECRET_KEY changed: no session, but the family is not punished for the operator's rotation
             raise RefreshError() from e
-        if pair is not None:
+        if pair is not None and await _live_replacement(s, row, pair, now):
             user = await s.get(User, row.user_id)
             if user is None:
                 raise RefreshError()
@@ -259,6 +261,35 @@ def _replay(row: RefreshToken, device_id: str, now: datetime) -> Pair | None:
         return Pair(access=stored["access"], refresh=stored["refresh"], family_id=row.family_id)
     except (RuntimeError, ValueError, KeyError) as e:
         raise UnreadableReplacement(str(e)) from e
+
+
+async def _live_replacement(s: AsyncSession, row: RefreshToken, pair: Pair, now: datetime) -> bool:
+    """The stored replay pair is only valid while its replacement refresh row is alive."""
+    replacement = await s.get(RefreshToken, hash_token(pair.refresh))
+    return bool(
+        replacement is not None
+        and replacement.family_id == row.family_id
+        and replacement.revoked_at is None
+        and replacement.expires_at > now
+    )
+
+
+async def has_live_family(s: AsyncSession, user_id: int, family_id: str) -> bool:
+    if not family_id:
+        return False
+    row = (
+        await s.execute(
+            select(RefreshToken.id)
+            .where(
+                RefreshToken.family_id == family_id,
+                RefreshToken.user_id == user_id,
+                RefreshToken.revoked_at.is_(None),
+                RefreshToken.expires_at > utcnow(),
+            )
+            .limit(1)
+        )
+    ).first()
+    return row is not None
 
 
 async def current_family(s: AsyncSession, refresh_token: str | None) -> str | None:

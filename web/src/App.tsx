@@ -1,5 +1,5 @@
 import { setListeningAccount } from './lib/plays';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApiError, UNAUTHORIZED_EVENT, api, errorMessage, invalidateCache } from './api/client';
 import type { MeOut } from './api/types';
 import { MiniPlayer, PlayerSpacer } from './components/MiniPlayer';
@@ -10,7 +10,8 @@ import { STANDALONE } from './lib/embedded';
 import { hubEvents } from './lib/events';
 import { restoreListening, stopListening } from './lib/listen';
 import { restoreWave } from './lib/wave';
-import { resetStars } from './lib/stars';
+import { resetAccountState } from './lib/accountScope';
+import { setAssistantOwner } from './pages/AssistantChat';
 import { startNotificationWatcher, stopNotificationWatcher } from './lib/notify';
 import { SessionContext } from './lib/session';
 import { matchPath, navigate, useRoute, type Route } from './lib/router';
@@ -129,8 +130,12 @@ export function App() {
 
   useEffect(boot, [boot]);
 
+  const prevAccountId = useRef<number | null>(null);
   useEffect(() => {
     const account = me?.id ?? null;
+    if (prevAccountId.current !== null && prevAccountId.current !== account) resetAccountState();
+    prevAccountId.current = account;
+    setAssistantOwner(account);
     setListeningAccount(account);
     restoreListening(account);
     restoreWave(account);
@@ -139,6 +144,8 @@ export function App() {
   useEffect(() => {
     const onUnauthorized = () => {
       invalidateCache();
+      resetAccountState();
+      setAssistantOwner(null);
       setMe(null);
     };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
@@ -179,7 +186,8 @@ export function App() {
     }
     invalidateCache();
     stopListening();
-    resetStars();
+    resetAccountState();
+    setAssistantOwner(null);
     setMe(null);
     navigate(START, { replace: true });
   }, []);

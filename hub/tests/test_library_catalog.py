@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from app import db
+from app import tokens as auth_tokens
 from app.auth import COOKIE
 from app.config import get_settings
 from app.library import editor
@@ -27,7 +28,6 @@ from app.library.importer import ImportSpec, import_file
 from app.library.reconcile import MISSING_BLOB, MISSING_COVER, catalog_reconcile
 from app.models import Album, Artist, Blob, DownloadBatch, DownloadItem, PlayEvent, Track, User, utcnow
 from app.storage import backend, blobs
-from app.tokens import issue_access
 from tests.support import app_client
 
 
@@ -53,7 +53,8 @@ async def api(hub_env, db_url) -> AsyncIterator:
         user = User(username="admin", is_admin=True)
         s.add(user)
         await s.flush()
-        token = issue_access(user)
+        pair = await auth_tokens.issue_pair(s, user, "test-device")
+        token = pair.access
     await db.dispose()  # the lifespan migrates/opens DATABASE_URL (this worker's clone)
     app = create_app()
     async with app.router.lifespan_context(app):

@@ -45,8 +45,10 @@ def test_fp16_autocast_matches_fp32_on_loud_audio(model):
     rng = np.random.default_rng(1)
     # full-scale noise and a clipped square: raw mel power far above fp16's range (NaN before the fp32 front end)
     t = np.arange(20 * model.sr) / model.sr
-    loud = [np.clip(rng.standard_normal(len(t)), -1, 1).astype(np.float32),
-            np.sign(np.sin(2 * np.pi * 110 * t)).astype(np.float32)]
+    loud = [
+        np.clip(rng.standard_normal(len(t)), -1, 1).astype(np.float32),
+        np.sign(np.sin(2 * np.pi * 110 * t)).astype(np.float32),
+    ]
     amp, model.amp = model.amp, None
     try:
         ref = model.embed_audio(loud)

@@ -503,13 +503,13 @@ async def handle_resolve(job: Job) -> None:
                 raw = it.raw_json or {}
                 try:
                     if kind == "albums":
-                        r = await resolve_album(s, imp.source, it.external_id, raw)
+                        r = await resolve_album(s, imp.source, it.external_id, raw, imp.user_id)
                     elif kind == "artists":
-                        r = await resolve_artist(s, imp.source, it.external_id, raw)
+                        r = await resolve_artist(s, imp.source, it.external_id, raw, imp.user_id)
                     elif it.match == "owned" and it.track_id:
                         return await apply.decide(s, imp, it, kind, None)
                     else:
-                        r = await resolve_track(s, imp.source, it.external_id, raw)
+                        r = await resolve_track(s, imp.source, it.external_id, raw, imp.user_id)
                 except CatalogDown as e:
                     log.warning("import %s: catalog down: %s", import_id, e)
                     down = True

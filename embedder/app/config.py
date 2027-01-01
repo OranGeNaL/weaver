@@ -15,7 +15,7 @@ class Settings:
     models_dir: Path = field(default_factory=lambda: Path(_env("MODELS_DIR", "/models")))
     # library folder, read-only: `path` items are relative to it
     music_root: Path = field(default_factory=lambda: Path(_env("MUSIC_ROOT", "/music")))
-    # empty: no auth (the service is reachable only from the compose network)
+    # required: empty token fails startup (fail-closed)
     token: str = field(default_factory=lambda: _env("EMBEDDER_TOKEN", ""))
     # service token of the Hub's /api/media/blob/<sha256> fallback (no presigned URL, e.g. fs backend);
     # sent only to this Hub, never to catalog/preview hosts
@@ -37,6 +37,11 @@ class Settings:
     # 14.3 at 24), video memory does (3.4 vs 7.7 GB); a shared desktop GPU may spill into system memory
     batch: int = field(default_factory=lambda: int(_env("EMBEDDER_BATCH", "16")))
     clip_batch: int = field(default_factory=lambda: int(_env("EMBEDDER_CLIP_BATCH", "4")))
+    # URL mode allowlist and resource limits
+    allowed_url_hosts: str = field(default_factory=lambda: _env("EMBEDDER_ALLOWED_URL_HOSTS", "hub,rustfs,*.dzcdn.net"))
+    max_items: int = field(default_factory=lambda: int(_env("EMBEDDER_MAX_ITEMS", "500")))
+    max_total_mb: int = field(default_factory=lambda: int(_env("EMBEDDER_MAX_TOTAL_MB", "120")))
+    rate_per_min: int = field(default_factory=lambda: int(_env("EMBEDDER_RATE_PER_MIN", "120")))
     # fragment of a song that is embedded: this many seconds from its middle (a preview is taken whole)
     clip_s: float = field(default_factory=lambda: float(_env("EMBEDDER_CLIP_S", "30")))
     downloads: int = field(default_factory=lambda: int(_env("EMBEDDER_DOWNLOADS", "8")))

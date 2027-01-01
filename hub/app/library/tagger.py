@@ -536,9 +536,15 @@ def read_tags(path: Path) -> dict[str, Any]:
     }
 
 
+MAX_COVER_BYTES = 20 * 1024 * 1024
+
+
 def read_cover(path: Path) -> bytes | None:
-    """Embedded front cover (or the first picture), raw bytes as stored."""
-    return _read_raw(Path(path))[2]
+    """Embedded front cover (or the first picture), raw bytes as stored (bounded by MAX_COVER_BYTES)."""
+    data = _read_raw(Path(path))[2]
+    if data is not None and len(data) > MAX_COVER_BYTES:
+        return None
+    return data
 
 
 def update_tags(path: Path, **fields: Any) -> TagData:
@@ -562,20 +568,33 @@ def update_tags(path: Path, **fields: Any) -> TagData:
 
 def prepare_cover(data: bytes, max_px: int = 1000) -> bytes:
     """Normalize a cover image: RGB JPEG, longest side <= max_px, quality 90. Raises ValueError on bad input."""
+    import warnings
+
+    from app.config import get_settings
+
+    Image.MAX_IMAGE_PIXELS = get_settings().cfg.security.max_image_pixels
     try:
-        with Image.open(BytesIO(data)) as im:
-            im = ImageOps.exif_transpose(im)
-            if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
-                im = im.convert("RGBA")
-                bg = Image.new("RGB", im.size, (255, 255, 255))
-                bg.paste(im, mask=im.getchannel("A"))
-                im = bg
-            elif im.mode != "RGB":
-                im = im.convert("RGB")
-            if max(im.size) > max_px:
-                im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
-            out = BytesIO()
-            im.save(out, format="JPEG", quality=90, optimize=True)
-            return out.getvalue()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(data)) as im:
+                im = ImageOps.exif_transpose(im)
+                if im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info):
+                    im = im.convert("RGBA")
+                    bg = Image.new("RGB", im.size, (255, 255, 255))
+                    bg.paste(im, mask=im.getchannel("A"))
+                    im = bg
+                elif im.mode != "RGB":
+                    im = im.convert("RGB")
+                if max(im.size) > max_px:
+                    im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+                out = BytesIO()
+                im.save(out, format="JPEG", quality=90, optimize=True)
+                return out.getvalue()
+    except (
+        UnidentifiedImageError,
+        OSError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        ValueError,
+    ) as e:
         raise ValueError(f"invalid cover image: {e}") from e

@@ -25,7 +25,16 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from app.config import HitmosFmCfg
 from app.net import RateLimiter, make_client, request_with_backoff
-from app.providers.base import Candidate, ProviderError, ProviderUnavailable, StreamSource, TrackQuery
+from app.providers.base import (
+    Candidate,
+    ProviderError,
+    ProviderUnavailable,
+    StreamSource,
+    TrackQuery,
+    safe_staging_path,
+    server_filename,
+    validate_provider_id,
+)
 from app.providers.hitmoz import HEALTH_TTL_S, ProgressCb, abs_url, download_audio, parse_duration
 
 log = logging.getLogger(__name__)
@@ -255,7 +264,8 @@ class HitmosFmProvider:
         """Download the dwc1 MP3 to `dest_dir/hitmos_fm_<id>.mp3`."""
         if not c.download_url:
             raise ProviderError("hitmos.fm: нет ссылки на MP3")
-        dest = Path(dest_dir) / f"hitmos_fm_{c.provider_id}.mp3"
+        validate_provider_id(c.provider_id)
+        dest = safe_staging_path(Path(dest_dir), server_filename("hitmos_fm", ".mp3", c.provider_id))
         async with self.download_sem:
             return await download_audio(
                 self.client,

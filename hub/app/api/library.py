@@ -42,10 +42,29 @@ from app.jobs.queue import notify
 from app.library import artists as artists_lib
 from app.library import covers, editor, export, probe, tagger
 from app.library.search import ilike_all
-from app.models import Album, Artist, PlayEvent, Track, User
+from app.models import Album, Artist, LibraryAudit, PlayEvent, Track, User
 
 router = APIRouter(tags=["library"])
 log = logging.getLogger(__name__)
+
+
+def _require_admin(user: User) -> None:
+    if not user.is_admin:
+        raise HTTPException(403, "Только для администратора")
+
+
+async def _audit(
+    s: AsyncSession, actor: User | None, action: str, target_type: str, target_id: str, details: dict | None = None
+) -> None:
+    s.add(
+        LibraryAudit(
+            actor_id=actor.id if actor is not None else None,
+            action=action,
+            target_type=target_type,
+            target_id=str(target_id)[:128],
+            details_json=details or {},
+        )
+    )
 
 
 LIB_ALBUM_SORTS = (
@@ -487,9 +506,11 @@ async def merge_artist(
     user: User = Depends(current_user),
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
+    _require_admin(user)
     source = await _artist(s, artist_uid)
     target = await _artist(s, body.target_uid)
     await artists_lib.merge_artists(s, source, target)
+    await _audit(s, user, "merge_artist", "artist", target.uid, {"source": source.uid, "target": target.uid})
     await _after_edit(s, user, None)
     albums = list((await s.execute(select(Album).where(Album.artist_id == target.id))).scalars())
     count = (await _album_counts(s, [target.id])).get(target.id, 0)
@@ -648,14 +669,19 @@ async def put_cover(
     user: User = Depends(current_user),
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
+    _require_admin(user)
     a = await _album(s, album_ref)
-    data = await file.read()
-    if len(data) > 20 * 1024 * 1024:
+    limit = get_settings().cfg.uploads.cover_max_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
         raise HTTPException(413, "Картинка слишком большая")
     try:
         await editor.set_album_cover(s, a, data)
+    except ValueError as e:
+        raise HTTPException(400, f"Не удалось прочитать картинку: {e}") from e
     except Exception as e:
         raise HTTPException(400, f"Не удалось прочитать картинку: {e}") from e
+    await _audit(s, user, "set_cover", "album", a.uid, {"album_id": a.id})
     await _after_edit(s, user, a.id)
     return await album_out(s, a, with_tracks=True)
 
@@ -668,7 +694,10 @@ async def get_cover(
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
     a = await _album(s, album_ref)
-    data = await covers.cached_or_resized(s, a, size)
+    try:
+        data = await covers.cached_or_resized(s, a, size)
+    except ValueError as e:
+        raise HTTPException(400, f"Некорректная обложка: {e}") from e
     if data is None:
         raise HTTPException(404, "Нет обложки")
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
@@ -685,11 +714,14 @@ async def _source_album_ids(s: AsyncSession, body: AlbumMergeIn) -> list[int]:
 async def merge(
     body: AlbumMergeIn, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
+    _require_admin(user)
     target_ref = body.target_uid or (str(body.target_id) if body.target_id is not None else None)
     if target_ref is None:
         raise HTTPException(422, "Укажите target_uid или target_id")
     target = await _album(s, target_ref)
-    await editor.merge_albums(s, await _source_album_ids(s, body), target)
+    source_ids = await _source_album_ids(s, body)
+    await editor.merge_albums(s, source_ids, target)
+    await _audit(s, user, "merge_albums", "album", target.uid, {"sources": source_ids, "target_id": target.id})
     await _after_edit(s, user, target.id)
     return await album_out(s, target, with_tracks=True)
 
@@ -705,11 +737,14 @@ async def _move_track_ids(s: AsyncSession, body: TracksMoveIn) -> list[int]:
 async def move(
     body: TracksMoveIn, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
+    _require_admin(user)
     target_ref = body.album_uid or (str(body.album_id) if body.album_id is not None else None)
     if target_ref is None:
         raise HTTPException(422, "Укажите album_uid или album_id")
     target = await _album(s, target_ref)
-    await editor.move_tracks(s, await _move_track_ids(s, body), target)
+    track_ids = await _move_track_ids(s, body)
+    await editor.move_tracks(s, track_ids, target)
+    await _audit(s, user, "move_tracks", "album", target.uid, {"track_ids": track_ids, "target_id": target.id})
     await _after_edit(s, user, target.id)
     return await album_out(s, target, with_tracks=True)
 
@@ -739,9 +774,11 @@ async def patch_track(
 async def delete_track(
     track_ref: str, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
+    _require_admin(user)
     t = await _track(s, track_ref)
     album_id = t.album_id
     await editor.trash_track(s, t)
+    await _audit(s, user, "delete_track", "track", t.uid, {"track_id": t.id, "album_id": album_id})
     await _after_edit(s, user, album_id)
     return {"ok": True}
 
@@ -765,10 +802,12 @@ async def download_track(
 async def restore_track(
     track_ref: str, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
+    _require_admin(user)
     t = await _track(s, track_ref)
     if t.deleted_at is None:
         return {"ok": True}
     await editor.restore_track(s, t)
+    await _audit(s, user, "restore_track", "track", t.uid, {"track_id": t.id})
     await _after_edit(s, user, t.album_id)
     return {"ok": True}
 
@@ -939,6 +978,9 @@ async def star(
                 state = next((x for x in states.values() if x.target_type == "track" and x.ref == target.ref), None)
                 if state and not state.liked:
                     await clear_pending(session, user.id, target.ref)
+    except ValueError as exc:
+        await session.commit()
+        raise HTTPException(422, str(exc)) from None
     except Exception:
         # Preserve successful chunks of a bulk request even if a later chunk fails.
         await session.commit()

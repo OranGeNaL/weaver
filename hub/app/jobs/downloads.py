@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import DownloadItemOut
+from app.candidate_tokens import with_token
 from app.catalog.deezer import CatalogNotFound
 from app.catalog.models import CatalogAlbum, CatalogTrack, split_ref
 from app.catalog.yandex import russian_original
@@ -39,7 +40,8 @@ from app.matching.select import (
 )
 from app.models import DownloadBatch, DownloadItem, Job, PendingPlaylistAdd, Track
 from app.net import make_client
-from app.providers.base import Candidate, ProviderError, TrackQuery, file_ref
+from app.net_guard import EgressError, ResponseTooLarge, read_limited, safe_request
+from app.providers.base import Candidate, ProviderError, TrackQuery, file_ref, safe_unlink_inside
 from app.services import svc
 
 # an arbitrary constant key: every process_playlist_adds run in one server serializes on it
@@ -106,8 +108,14 @@ def item_out(item: DownloadItem, *, detail: bool = False, playlist_id: str | Non
         star=quiet(item.query_json),
         liked=bool((item.query_json or {}).get("star")) and not bool((item.query_json or {}).get("star_failed")),
         import_id=((item.query_json or {}).get("import") or {}).get("id"),
-        candidates=[Candidate(**c) for c in item.candidates_json or []] if detail else None,
-        chosen=Candidate(**item.chosen_candidate_json) if item.chosen_candidate_json else None,
+        candidates=[
+            with_token(Candidate(**{k: v for k, v in c.items() if k != "token"})) for c in item.candidates_json or []
+        ]
+        if detail
+        else None,
+        chosen=Candidate(**{k: v for k, v in item.chosen_candidate_json.items() if k != "token"})
+        if item.chosen_candidate_json
+        else None,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
@@ -237,16 +245,23 @@ async def resolve_catalog_track(q: TrackQuery) -> CatalogTrack | None:
 # --- candidates ------------------------------------------------------------------------------
 
 
+COVER_MAX_BYTES = 20 * 1024 * 1024
+
+
 async def fetch_cover(url: str | None) -> bytes | None:
     if not url:
         return None
     try:
         async with make_client(timeout=30) as c:
-            r = await c.get(url)
-            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
-                return r.content
-    except httpx.HTTPError as e:
-        log.warning("cover download failed %s: %r", url, e)
+            r = await safe_request(c, "GET", url)
+            if r.status_code != 200:
+                return None
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if not ctype.startswith("image/"):
+                return None
+            return await read_limited(r, COVER_MAX_BYTES)
+    except (httpx.HTTPError, EgressError, ResponseTooLarge) as e:
+        log.warning("cover download failed: %r", e)
     return None
 
 
@@ -531,7 +546,7 @@ async def try_candidates(
         )
         if not check.ok:
             last_reason = f"{cand.provider}: {check.reason}"
-            path.unlink(missing_ok=True)
+            safe_unlink_inside(stage, path)
             continue
         await import_downloaded(item_id, user_id, q, meta, cand, path, check, force, warning=warning)
         return True, ""
@@ -837,6 +852,8 @@ async def handle_expand_batch(job: Job) -> None:
             log.warning("expand_batch %s: skip track %s: %r", p["batch_id"], ref, e)
             continue
         entries.append((query_from_track(t), meta_from_catalog(t), None))
+    if len(entries) > get_settings().cfg.security.max_expand_items:
+        raise PermanentError("Слишком большой альбом или дискография: превышен лимит треков")
     async with session_scope() as s:
         batch = await s.get(DownloadBatch, int(p["batch_id"]))
         if batch is None:

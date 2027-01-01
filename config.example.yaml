@@ -77,6 +77,67 @@ jobs:
 uploads:
   max_file_mb: 500
   extensions: [mp3, m4a, aac, flac, ogg, opus, wav]
+  max_files_per_request: 20
+  max_request_mb: 2048
+  staging_mb_per_user: 2048
+  staging_ttl_hours: 24
+  cover_max_mb: 20
+
+# Security limits (rate limits are stored in Postgres; values are per user/IP).
+security:
+  max_json_body_mb: 2
+  max_image_pixels: 50000000
+  healthz_cache_s: 30
+  login_ip_limit: 20
+  login_ip_window_s: 300
+  login_account_limit: 30
+  login_account_window_s: 900
+  password_check_limit: 5
+  password_check_window_s: 900
+  register_ip_limit: 10
+  register_ip_window_s: 3600
+  register_invite_limit: 10
+  register_invite_window_s: 3600
+  email_ip_limit: 5
+  email_ip_window_s: 3600
+  email_ip_daily_limit: 20
+  oidc_start_ip_limit: 20
+  oidc_start_ip_window_s: 600
+  uploads_limit: 30
+  uploads_window_s: 3600
+  downloads_limit: 30
+  downloads_window_s: 60
+  listen_limit: 120
+  listen_window_s: 60
+  prefetch_limit: 30
+  prefetch_window_s: 60
+  search_limit: 60
+  search_window_s: 60
+  healthz_limit: 60
+  healthz_window_s: 60
+  embedder_limit: 120
+  embedder_window_s: 60
+  max_download_items: 100
+  max_download_active: 50
+  max_expand_items: 200
+  cover_max_bytes_mb: 20
+
+# Assistant budgets, image limits and retention.
+assistant:
+  daily_messages: 5
+  daily_tokens: 2000000
+  daily_cost_usd: 2.0
+  max_images: 15
+  max_image_mb: 15
+  max_image_pixels: 20000000
+  max_tiles_per_image: 8
+  max_tiles_total: 16
+  max_message_chars: 5000
+  max_history_messages: 20
+  max_chat_messages: 50
+  max_stored_messages: 100
+  image_retention_hours: 24
+  max_task_storage_mb: 200
 
 library:
   trash_days: 30

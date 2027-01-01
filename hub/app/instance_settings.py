@@ -7,6 +7,7 @@ through `get_settings().cfg`; after a successful commit the immutable `AppConfig
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from collections.abc import Mapping, Sequence
@@ -31,6 +32,9 @@ from app.models import (
 )
 
 log = logging.getLogger(__name__)
+
+# serializes runtime config application so an older revision never overwrites a newer snapshot
+apply_lock = asyncio.Lock()
 
 Applies = Literal["runtime", "restart"]
 Source = Literal["default", "config", "override"]
@@ -90,6 +94,8 @@ SECTIONS: tuple[SectionSpec, ...] = (
     SectionSpec("mixes", "Миксы и рекомендации"),
     SectionSpec("analytics", "Аналитика"),
     SectionSpec("jobs", "Задачи"),
+    SectionSpec("security", "Безопасность и лимиты"),
+    SectionSpec("assistant", "Ассистент"),
 )
 SECTION_IDS = frozenset(section.id for section in SECTIONS)
 GROUP_SECTION: dict[str, str] = {
@@ -106,6 +112,8 @@ GROUP_SECTION: dict[str, str] = {
     "mixes": "mixes",
     "analytics": "analytics",
     "jobs": "jobs",
+    "security": "security",
+    "assistant": "assistant",
 }
 
 
@@ -267,6 +275,55 @@ FIELDS: tuple[FieldSpec, ...] = (
     _field("mixes.taste_shadow", "mixes", "Теневая модель вкуса"),
     _field("mixes.weights", "mixes", "Веса генераторов"),
     _field("analytics.exclude_users", "analytics", "Исключить пользователей из аналитики"),
+    _field("uploads.max_files_per_request", "uploads", "Файлов в одном запросе"),
+    _field("uploads.max_request_mb", "uploads", "Суммарный размер запроса, МБ"),
+    _field("uploads.staging_mb_per_user", "uploads", "Квота staging на пользователя, МБ"),
+    _field("uploads.staging_ttl_hours", "uploads", "Срок хранения uploads, ч"),
+    _field("uploads.cover_max_mb", "uploads", "Максимальный размер обложки, МБ"),
+    _field(
+        "security.max_json_body_mb", "security", "Лимит JSON-тела, МБ", "Применится после перезапуска Hub", "restart"
+    ),
+    _field(
+        "security.max_image_pixels",
+        "security",
+        "Максимум пикселей изображения",
+        "Применится после перезапуска Hub",
+        "restart",
+    ),
+    _field("security.healthz_cache_s", "security", "TTL кэша healthz, с"),
+    _field("security.login_ip_limit", "security", "Лимит входов с IP"),
+    _field("security.login_ip_window_s", "security", "Окно лимита входов с IP, с"),
+    _field("security.login_account_limit", "security", "Лимит неудач входа по аккаунту"),
+    _field("security.login_account_window_s", "security", "Окно лимита неудач входа, с"),
+    _field("security.uploads_limit", "security", "Лимит загрузок на пользователя"),
+    _field("security.uploads_window_s", "security", "Окно лимита загрузок, с"),
+    _field("security.downloads_limit", "security", "Лимит загрузок в очередь на пользователя"),
+    _field("security.downloads_window_s", "security", "Окно лимита загрузок, с"),
+    _field("security.listen_limit", "security", "Лимит запросов прослушивания"),
+    _field("security.listen_window_s", "security", "Окно лимита прослушивания, с"),
+    _field("security.prefetch_limit", "security", "Лимит предзагрузки"),
+    _field("security.prefetch_window_s", "security", "Окно лимита предзагрузки, с"),
+    _field("security.search_limit", "security", "Лимит поиска"),
+    _field("security.search_window_s", "security", "Окно лимита поиска, с"),
+    _field("security.healthz_limit", "security", "Лимит /healthz с IP"),
+    _field("security.healthz_window_s", "security", "Окно лимита /healthz, с"),
+    _field("security.max_download_items", "security", "Максимум треков в загрузке"),
+    _field("security.max_download_active", "security", "Максимум активных загрузок пользователя"),
+    _field("security.max_expand_items", "security", "Максимум треков раскрытия альбома"),
+    _field("assistant.daily_messages", "assistant", "Сообщений ассистенту в день", "Для неадминистраторов"),
+    _field("assistant.daily_tokens", "assistant", "Токенов в день"),
+    _field("assistant.daily_cost_usd", "assistant", "Бюджет стоимости в день, USD"),
+    _field("assistant.max_images", "assistant", "Максимум изображений в сообщении"),
+    _field("assistant.max_image_mb", "assistant", "Максимальный размер изображения, МБ"),
+    _field("assistant.max_image_pixels", "assistant", "Максимум пикселей изображения ассистента"),
+    _field("assistant.max_tiles_per_image", "assistant", "Максимум частей изображения"),
+    _field("assistant.max_tiles_total", "assistant", "Максимум частей на запрос"),
+    _field("assistant.max_message_chars", "assistant", "Максимум символов сообщения"),
+    _field("assistant.max_history_messages", "assistant", "Сообщений истории в модель"),
+    _field("assistant.max_chat_messages", "assistant", "Сообщений в запросе чата"),
+    _field("assistant.max_stored_messages", "assistant", "Хранимых сообщений чата"),
+    _field("assistant.image_retention_hours", "assistant", "Хранение скриншотов, ч"),
+    _field("assistant.max_task_storage_mb", "assistant", "Квота хранилища задач, МБ"),
 )
 
 FIELD_BY_KEY: dict[str, FieldSpec] = {f.key: f for f in FIELDS}
@@ -786,8 +843,14 @@ async def update_settings(
         )
     )
     await s.flush()
-    await s.commit()
-    await _apply_effective(after_cfg, settings, s)
+    previous_cfg = settings.cfg
+    async with apply_lock:
+        await _apply_effective(after_cfg, settings, s)
+        try:
+            await s.commit()
+        except BaseException:
+            settings.cfg = previous_cfg
+            raise
     log.info(
         "instance settings updated: revision=%s actor=%s action=%s keys=%s",
         new_revision,

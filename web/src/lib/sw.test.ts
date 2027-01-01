@@ -83,11 +83,25 @@ function loadSw() {
     return responded === undefined ? undefined : await responded;
   }
 
+  async function share(headers: Record<string, string>, form: FormData): Promise<Response | undefined> {
+    let responded: Response | Promise<Response> | undefined;
+    const request = new Request('https://hub.test/share-target', { method: 'POST', headers, body: form });
+    const event: SwEvent = {
+      request: request as unknown as SwRequest,
+      respondWith: (response) => {
+        responded = response;
+      },
+    };
+    listeners.fetch(event as never);
+    return responded === undefined ? undefined : await responded;
+  }
+
   return {
     listeners,
     stores,
     fetchCalls,
     navigate,
+    share,
     setOffline: (value: boolean) => {
       offline = value;
     },
@@ -131,5 +145,26 @@ describe('PWA service worker', () => {
     expect([...(shell?.entries.keys() ?? [])].filter((path) => path === '/admin' || path.startsWith('/admin/'))).toEqual(
       [],
     );
+  });
+
+  it('rejects cross-site share-target requests', async () => {
+    const sw = loadSw();
+    const form = new FormData();
+    form.set('title', 'hi');
+    const res = await sw.share({ 'sec-fetch-site': 'cross-site' }, form);
+    expect(res?.status).toBe(403);
+    expect(sw.stores.size).toBe(0);
+  });
+
+  it('accepts same-origin share-target requests and rejects oversized payloads', async () => {
+    const sw = loadSw();
+    const form = new FormData();
+    form.set('title', 'same');
+    const res = await sw.share({ 'sec-fetch-site': 'same-origin', origin: 'https://hub.test' }, form);
+    expect(res?.status).toBe(303);
+    const big = new FormData();
+    big.set('title', 'x'.repeat(20000));
+    const rejected = await sw.share({ 'sec-fetch-site': 'same-origin' }, big);
+    expect(rejected?.status).toBe(413);
   });
 });

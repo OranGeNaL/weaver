@@ -51,6 +51,9 @@ interface ChatState {
 }
 
 const CURRENT_KEY = 'hm.chat.current';
+let ownerId: number | null = null;
+const currentKey = () => (ownerId != null ? `${CURRENT_KEY}:${ownerId}` : CURRENT_KEY);
+let lastCreatedUrls: string[] = [];
 let state: ChatState = { id: null, entries: [], loading: false, sending: false };
 // bumps when another chat opens: a reply to the previous one then only stays on the Hub
 let gen = 0;
@@ -64,8 +67,8 @@ function update(patch: Partial<ChatState> | ((s: ChatState) => Partial<ChatState
 
 function remember(id: number | null) {
   try {
-    if (id) sessionStorage.setItem(CURRENT_KEY, String(id));
-    else sessionStorage.removeItem(CURRENT_KEY);
+    if (id) sessionStorage.setItem(currentKey(), String(id));
+    else sessionStorage.removeItem(currentKey());
   } catch {
     /* storage unavailable: the route still holds the chat */
   }
@@ -75,10 +78,42 @@ function remember(id: number | null) {
 export function currentChatId(): number | null {
   if (state.id) return state.id;
   try {
-    return Number(sessionStorage.getItem(CURRENT_KEY)) || null;
+    return Number(sessionStorage.getItem(currentKey())) || null;
   } catch {
     return null;
   }
+}
+
+/** Clears module chat state, drafts, session key and object URLs when the account changes. */
+export function resetAssistant(): void {
+  gen++;
+  seq++;
+  state = { id: null, entries: [], loading: false, sending: false };
+  draft = null;
+  for (const url of lastCreatedUrls) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  }
+  lastCreatedUrls = [];
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = sessionStorage.key(i);
+      if (key && (key === CURRENT_KEY || key.startsWith(`${CURRENT_KEY}:`))) sessionStorage.removeItem(key);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  listeners.forEach((l) => l());
+}
+
+export function setAssistantOwner(id: number | null): void {
+  if (ownerId === id) return;
+  const changed = ownerId !== null && ownerId !== id;
+  ownerId = id;
+  if (changed) resetAssistant();
 }
 
 const fromSaved = (m: SavedChatMessage): Entry => ({
@@ -99,6 +134,10 @@ const fromSaved = (m: SavedChatMessage): Entry => ({
 
 function openChat(id: number) {
   if (state.id === id && !state.error) return;
+  if (state.id !== id) {
+    // never show another account's chat while the new one loads
+    update({ entries: [] });
+  }
   const g = ++gen;
   remember(id);
   update({ id, entries: [], loading: true, error: undefined, sending: false });
@@ -135,15 +174,17 @@ export function startChatWith(text: string, images: File[] = []) {
 const fmtCost = (c?: number) => (c ? `$${c < 0.01 ? c.toFixed(4) : c.toFixed(3)}` : '');
 
 function describe(a: ChatAction): string {
+  if (a.summary) return a.summary;
   switch (a.type) {
     case 'delete_playlist':
       return `Удалить плейлист «${a.name || a.playlist_id}»`;
     case 'delete_library_tracks': {
-      const more = a.titles.length > 5 ? ` и ещё ${a.titles.length - 5}` : '';
-      return `Удалить из библиотеки ${tracksWord(a.titles.length)}: ${a.titles.slice(0, 5).join('; ')}${more}`;
+      const titles = a.titles || [];
+      const more = titles.length > 5 ? ` и ещё ${titles.length - 5}` : '';
+      return `Удалить из библиотеки ${tracksWord(titles.length)}: ${titles.slice(0, 5).join('; ')}${more}`;
     }
     default:
-      return JSON.stringify(a);
+      return JSON.stringify(a.args ?? a);
   }
 }
 
@@ -157,6 +198,7 @@ const shotsWord = (n: number) => (n === 1 ? 'Скриншот' : `Скриншо
 async function send(content: string, attached: File[]) {
   const g = gen;
   const imageUrls = attached.map((f) => URL.createObjectURL(f));
+  lastCreatedUrls.push(...imageUrls);
   const user: Entry = { id: ++seq, role: 'user', content, images: imageUrls };
   const history: ChatMessage[] = [...state.entries.filter((e) => !e.error), user].map((e) => ({ role: e.role, content: historyContent(e) }));
   update((s) => ({ entries: [...s.entries, user], sending: true }));
@@ -323,14 +365,14 @@ export function AssistantChat({ chatId }: { chatId: number | null }) {
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   {e.proposal.state === 'confirmed' ? (
                     <span className="inline-flex items-center gap-1 text-sm text-accent">
-                      <Icon name="check" size={16} stroke={3} /> Удалено
+                      <Icon name="check" size={16} stroke={3} /> Выполнено
                     </span>
                   ) : e.proposal.state === 'dismissed' ? (
                     <span className="text-sm text-dim">Отменено</span>
                   ) : (
                     <>
-                      <Button small variant="danger" icon="trash" busy={e.proposal.state === 'busy'} onClick={() => confirm(e)}>
-                        Удалить
+                      <Button small variant="primary" icon="check" busy={e.proposal.state === 'busy'} onClick={() => confirm(e)}>
+                        Подтвердить
                       </Button>
                       <Button small variant="ghost" disabled={e.proposal.state === 'busy'} onClick={() => dismiss(e)}>
                         Отмена

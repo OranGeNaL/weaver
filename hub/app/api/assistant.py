@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.limits import MAX_IMAGES, reserve_message, validate_message_text
+from app.ai.limits import reserve_message, validate_message_text
 from app.ai.pipeline import confirm_task, task_dir, task_out
 from app.api.schemas import AssistantConfirmIn, AssistantTaskOut, AssistantTextIn
 from app.auth import current_user
+from app.config import get_settings
 from app.db import get_session
 from app.events import bus
 from app.jobs.queue import enqueue, notify
@@ -21,13 +23,19 @@ from app.models import AssistantChat, AssistantTask, User, utcnow
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 
-MAX_IMAGE_MB = 15
+MAX_IMAGE_MB = 15  # backwards-compatible default
 IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/heic": "heic"}
 
 
 def _form_text(value: Any) -> str | None:
     """A multipart field that is text (not an uploaded file)."""
     return value if isinstance(value, str) else None
+
+
+def _prepare_upload_image(data: bytes, max_pixels: int, max_bytes: int) -> tuple[bytes, str]:
+    from app.ai.limits import prepare_image
+
+    return prepare_image(data, max_pixels=max_pixels, max_bytes=max_bytes)
 
 
 @router.post("/tasks", response_model=AssistantTaskOut)
@@ -37,20 +45,33 @@ async def create_task(
     ctype = request.headers.get("content-type", "")
     images: list[tuple[bytes, str]] = []
     body: AssistantTextIn | None = None
+    cfg = get_settings().cfg.assistant
     if ctype.startswith("multipart/form-data"):
         form = await request.form()
         files = [f for f in form.getlist("images") if hasattr(f, "read")]
-        if len(files) > MAX_IMAGES:
-            raise HTTPException(400, f"В одном сообщении не больше {MAX_IMAGES} фотографий")
+        if len(files) > cfg.max_images:
+            raise HTTPException(400, f"В одном сообщении не больше {cfg.max_images} фотографий")
         body = AssistantTextIn(url=_form_text(form.get("url")), text=_form_text(form.get("text")))
         for value in (body.text, body.url):
             if value:
                 validate_message_text(value)
+        max_bytes = cfg.max_image_mb * 1024 * 1024
+        total_bytes = 0
         for f in files:
-            data = await cast(Any, f).read()
-            if len(data) > MAX_IMAGE_MB * 1024 * 1024:
-                raise HTTPException(413, f"Картинка больше {MAX_IMAGE_MB} МБ")
-            images.append((data, IMAGE_EXT.get(getattr(f, "content_type", "") or "", "png")))
+            data = await cast(Any, f).read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise HTTPException(413, f"Картинка больше {cfg.max_image_mb} МБ")
+            total_bytes += len(data)
+            if total_bytes > cfg.max_task_storage_mb * 1024 * 1024:
+                raise HTTPException(413, "Слишком большой объём изображений")
+            try:
+                data, mime = await asyncio.to_thread(_prepare_upload_image, data, cfg.max_image_pixels, max_bytes)
+            except HTTPException:
+                raise
+            ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}.get(
+                mime, IMAGE_EXT.get(getattr(f, "content_type", "") or "", "png")
+            )
+            images.append((data, ext))
     else:
         body = AssistantTextIn.model_validate(await request.json())
         for value in (body.text, body.url):
@@ -134,12 +155,12 @@ async def confirm(
 
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: str = Field(max_length=32)
+    content: str = Field(max_length=5000)
 
 
 class ChatIn(BaseModel):
-    messages: list[ChatMessage]
+    messages: list[ChatMessage] = Field(max_length=50)
     chat_id: int | None = None  # the saved chat this turn continues; none → a new chat
 
 
@@ -190,7 +211,8 @@ async def _save_turn(
             "actions": out.get("actions") or [],
             "state": "pending",
         }
-    chat.messages = [*(chat.messages or []), mine, reply]  # a new list: JSON columns do not track in-place changes
+    max_stored = get_settings().cfg.assistant.max_stored_messages
+    chat.messages = [*(chat.messages or []), mine, reply][-max_stored:]
     chat.updated_at = utcnow()
     await s.flush()
     return chat
@@ -257,38 +279,59 @@ async def chat(
 ):
     from app.ai.agent import run_chat
 
+    cfg = get_settings().cfg.assistant
     images: list[tuple[bytes, str]] = []
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
         form = await request.form()
         try:
             raw_messages = form.get("messages")
-            if not isinstance(raw_messages, str):
-                raise ValueError("messages field is missing")
+            if not isinstance(raw_messages, str) or len(raw_messages.encode("utf-8")) > 2 * 1024 * 1024:
+                raise ValueError("messages field is missing or too large")
             raw_chat = form.get("chat_id")
             body = ChatIn(
                 messages=json.loads(raw_messages),
                 chat_id=int(raw_chat) if isinstance(raw_chat, str) and raw_chat else None,
             )
         except Exception as e:
+            from pydantic import ValidationError as _ValidationError
+
+            if isinstance(e, _ValidationError) and any(
+                err.get("type") in ("string_too_long", "too_long") for err in e.errors()
+            ):
+                raise HTTPException(400, "В одном сообщении не больше 5000 символов") from e
             raise HTTPException(400, "Некорректная история чата") from e
-        if body.messages:
-            validate_message_text(body.messages[-1].content)
         files = [f for f in form.getlist("images") if hasattr(f, "read")]
-        if len(files) > MAX_IMAGES:
-            raise HTTPException(400, f"В одном сообщении не больше {MAX_IMAGES} фотографий")
+        if len(files) > cfg.max_images:
+            raise HTTPException(400, f"В одном сообщении не больше {cfg.max_images} фотографий")
+        max_bytes = cfg.max_image_mb * 1024 * 1024
+        total_bytes = 0
         for f in files:
-            data = await cast(Any, f).read()
-            if len(data) > MAX_IMAGE_MB * 1024 * 1024:
-                raise HTTPException(413, f"Картинка больше {MAX_IMAGE_MB} МБ")
+            data = await cast(Any, f).read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise HTTPException(413, f"Картинка больше {cfg.max_image_mb} МБ")
+            total_bytes += len(data)
+            if total_bytes > cfg.max_task_storage_mb * 1024 * 1024:
+                raise HTTPException(413, "Слишком большой объём изображений")
             mime = getattr(f, "content_type", "") or ""
             if mime not in IMAGE_EXT:
                 raise HTTPException(400, "Поддерживаются PNG, JPEG, WebP и HEIC")
-            images.append((data, mime))
+            data, mime2 = await asyncio.to_thread(_prepare_upload_image, data, cfg.max_image_pixels, max_bytes)
+            images.append((data, mime2 or mime))
     else:
-        body = ChatIn.model_validate(await request.json())
+        try:
+            body = ChatIn.model_validate(await request.json())
+        except Exception as e:
+            from pydantic import ValidationError as _ValidationError
+
+            if isinstance(e, _ValidationError) and any(
+                err.get("type") in ("string_too_long", "too_long") for err in e.errors()
+            ):
+                raise HTTPException(400, "В одном сообщении не больше 5000 символов") from e
+            raise HTTPException(400, "Некорректная история чата") from e
     if not body.messages:
         raise HTTPException(400, "Пустой запрос")
-    validate_message_text(body.messages[-1].content)
+    for msg in body.messages:
+        validate_message_text(msg.content)
     if body.messages[-1].role != "user" or (not body.messages[-1].content.strip() and not images):
         raise HTTPException(400, "Пришлите сообщение или скриншот")
     if body.chat_id:

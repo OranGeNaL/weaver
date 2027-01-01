@@ -92,12 +92,12 @@ def write_config(tmp_path, text: str) -> None:
 @pytest.fixture
 async def hub(hub_env, db_url: str, tmp_path, monkeypatch):
     """The app, its users (admin, anna, boris, qa — the QA account left out of the totals) and clients."""
+    from app import tokens as auth_tokens
     from app.api import insights
     from app.db import dispose, init_engine, session_scope
     from app.main import create_app
     from app.matching.normalize import fingerprint
     from app.models import Track, User
-    from app.tokens import issue_access
 
     write_config(tmp_path, "mixes:\n  taste_model: v2\nanalytics:\n  exclude_users: [qa]\n")
     monkeypatch.setattr(insights, "utcnow", lambda: NOW)
@@ -114,7 +114,8 @@ async def hub(hub_env, db_url: str, tmp_path, monkeypatch):
             s.add(u)
             await s.flush()
             ids[name] = u.id
-            tokens[name] = issue_access(u)
+            pair = await auth_tokens.issue_pair(s, u, f"device-{name}")
+            tokens[name] = pair.access
         for artist, title, song_uid, dz, dur in (
             ("Кино", "Группа крови", "uK", "100", 245),
             ("Би-2", "Полковнику", "uM", "200", 200),

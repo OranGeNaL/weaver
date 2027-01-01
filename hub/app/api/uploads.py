@@ -7,24 +7,26 @@ import json
 import logging
 import shutil
 import uuid
+from datetime import UTC, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import playlists as playlists_lib
+from app import rate_limits
 from app.api.schemas import UploadCommitIn, UploadCommitOut, UploadOut
 from app.auth import current_user
 from app.config import get_settings
-from app.db import get_session
+from app.db import get_session, session_scope
 from app.events import bus
 from app.jobs.queue import notify
 from app.library import probe, tagger
 from app.library.importer import ImportSpec, import_file
-from app.models import Album, Playlist, Upload, User
+from app.models import Album, LibraryAudit, Playlist, Upload, User, utcnow
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
@@ -67,43 +69,88 @@ def _copy_limited(src, dest: Path, limit: int) -> int:
 
 @router.post("", response_model=list[UploadOut])
 async def upload(
+    request: Request,
     files: list[UploadFile] = File(...),
     user: User = Depends(current_user),
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
-    cfg = get_settings().cfg.uploads
+    settings = get_settings()
+    cfg = settings.cfg.uploads
+    sec = settings.cfg.security
+    await rate_limits.enforce(
+        f"uploads:{user.id}",
+        sec.uploads_limit,
+        sec.uploads_window_s,
+        detail="Слишком много загрузок. Попробуйте позже.",
+    )
+    if len(files) > cfg.max_files_per_request:
+        raise HTTPException(413, f"За один раз можно загрузить не более {cfg.max_files_per_request} файлов")
     limit = cfg.max_file_mb * 1024 * 1024
+    request_limit = cfg.max_request_mb * 1024 * 1024
+    quota_limit = cfg.staging_mb_per_user * 1024 * 1024
+    used = int(
+        (
+            await s.execute(
+                select(func.coalesce(func.sum(Upload.size), 0)).where(
+                    Upload.user_id == user.id, Upload.status == "uploaded"
+                )
+            )
+        ).scalar_one()
+    )
+    total = 0
     out = []
-    for f in files:
-        name = Path(f.filename or "file").name
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        if ext not in cfg.extensions:
-            raise HTTPException(415, f"Формат не поддерживается: {name}")
-        rel = Path("uploads") / str(user.id) / f"{uuid.uuid4().hex}.{ext}"
-        dest = get_settings().staging_dir / rel
-        _upload_dir(user.id)
-        try:
-            size = await asyncio.to_thread(_copy_limited, f.file, dest, limit)
-        except ValueError:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(413, f"Файл больше {cfg.max_file_mb} МБ: {name}") from None
-        try:
-            tags = await asyncio.to_thread(tagger.read_tags, dest)
-        except Exception as e:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(400, f"Не удалось прочитать файл {name}: {e}") from e
-        if not tags.get("title"):
-            tags["title"] = name.rsplit(".", 1)[0]
-        u = Upload(
-            user_id=user.id,
-            staging_path=rel.as_posix(),
-            orig_name=name,
-            size=size,
-            probed_tags_json=json.loads(json.dumps(tags, default=str)),
-        )
-        s.add(u)
-        await s.flush()
-        out.append(upload_out(u))
+    created: list[Path] = []
+    try:
+        for f in files:
+            if total > request_limit:
+                raise HTTPException(413, "Суммарный размер загрузки превышает лимит")
+            name = Path(f.filename or "file").name
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            if ext not in cfg.extensions:
+                raise HTTPException(415, f"Формат не поддерживается: {name}")
+            rel = Path("uploads") / str(user.id) / f"{uuid.uuid4().hex}.{ext}"
+            dest = settings.staging_dir / rel
+            _upload_dir(user.id)
+            root = (settings.staging_dir / "uploads" / str(user.id)).resolve()
+            dest = dest.resolve()
+            if not dest.is_relative_to(root):
+                raise HTTPException(400, "Недопустимый путь загрузки")
+            free = shutil.disk_usage(settings.staging_dir).free
+            reserve = 64 * 1024 * 1024
+            if free <= reserve or used + total >= quota_limit:
+                raise HTTPException(413, "Недостаточно места или исчерпана квота незакоммиченных загрузок")
+            try:
+                size = await asyncio.to_thread(_copy_limited, f.file, dest, min(limit, request_limit - total))
+            except ValueError:
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, f"Файл больше лимита: {name}") from None
+            created.append(dest)
+            total += size
+            if used + total > quota_limit:
+                raise HTTPException(413, "Исчерпана квота незакоммиченных загрузок")
+            if free - size <= reserve:
+                raise HTTPException(413, "Недостаточно свободного места")
+            try:
+                tags = await asyncio.to_thread(tagger.read_tags, dest)
+            except Exception as e:
+                dest.unlink(missing_ok=True)
+                raise HTTPException(400, f"Не удалось прочитать файл {name}: {e}") from e
+            if not tags.get("title"):
+                tags["title"] = name.rsplit(".", 1)[0]
+            u = Upload(
+                user_id=user.id,
+                staging_path=rel.as_posix(),
+                orig_name=name,
+                size=size,
+                probed_tags_json=json.loads(json.dumps(tags, default=str)),
+            )
+            s.add(u)
+            await s.flush()
+            out.append(upload_out(u))
+    except Exception:
+        for p in created:
+            p.unlink(missing_ok=True)
+        raise
     return out
 
 
@@ -161,6 +208,15 @@ async def commit(
         raise HTTPException(422, f"Неверные данные формы: {e.errors()[:3]}") from e
     if not body.tracks:
         raise HTTPException(400, "Не выбраны файлы")
+    cfg = get_settings().cfg.uploads
+    cover_limit = cfg.cover_max_mb * 1024 * 1024
+    cover_bytes: bytes | None = None
+    if cover is not None:
+        cover_bytes = await cover.read(cover_limit + 1)
+        if len(cover_bytes) > cover_limit:
+            raise HTTPException(413, "Картинка слишком большая")
+    if body.album.mode == "existing" and not user.is_admin:
+        raise HTTPException(403, "Добавление в существующий альбом доступно только администратору")
 
     playlist: Playlist | None = None
     if body.playlist_id:
@@ -189,7 +245,6 @@ async def commit(
         s.add(album)
         await s.flush()
 
-    cover_bytes: bytes | None = await cover.read() if cover is not None else None
     if not cover_bytes and body.cover_from_upload_id:
         cu = await _own(s, user, body.cover_from_upload_id)
         cover_bytes = await asyncio.to_thread(tagger.read_cover, _abs(cu))
@@ -240,24 +295,70 @@ async def commit(
     if playlist is not None and imported_uids:
         # one call keeps the request order; `uid` is known right after the synchronous import_file
         await playlists_lib.add_tracks(s, playlist, imported_uids, added_by=user.id)
+    if body.album.mode == "existing":
+        s.add(
+            LibraryAudit(
+                actor_id=user.id,
+                action="upload_commit_existing",
+                target_type="album",
+                target_id=album.uid[:128],
+                details_json={"album_id": album.id, "imported": imported},
+            )
+        )
     await s.commit()
     notify()
     bus.publish(user.id, "library", {"kind": "imported", "album_id": album.id, "uid": album.uid})
     return UploadCommitOut(album_id=album.id, imported=imported)
 
 
-def purge_stale_uploads(days: int = 7) -> int:
-    """Remove staged upload files never committed (called by the daily housekeeping)."""
+def purge_stale_uploads(hours: float | None = None) -> int:
+    """Remove staged upload files older than TTL (called by the daily housekeeping)."""
     import time
 
-    root = get_settings().staging_dir / "uploads"
+    s = get_settings()
+    ttl_hours = s.cfg.uploads.staging_ttl_hours if hours is None else hours
+    root = s.staging_dir / "uploads"
     if not root.is_dir():
         return 0
-    cutoff = time.time() - days * 86400
+    cutoff = time.time() - ttl_hours * 3600
     n = 0
     for p in root.rglob("*"):
         if p.is_file() and p.stat().st_mtime < cutoff:
             p.unlink(missing_ok=True)
             n += 1
     shutil.rmtree(root / "_tmp", ignore_errors=True)
+    try:
+        from datetime import datetime, timedelta
+
+        import psycopg
+
+        from app.db import database_url, sync_database_url
+
+        if database_url():
+            cutoff_dt = datetime.now(UTC) - timedelta(hours=ttl_hours)
+            with psycopg.connect(sync_database_url()) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE uploads SET status='discarded' WHERE status='uploaded' AND created_at < %s",
+                        (cutoff_dt,),
+                    )
+                conn.commit()
+    except Exception:
+        pass
     return n
+
+
+async def purge_stale_upload_rows(hours: float | None = None) -> int:
+    """Mark/delete unfinished Upload rows older than TTL."""
+    settings = get_settings()
+    ttl_hours = settings.cfg.uploads.staging_ttl_hours if hours is None else hours
+    async with session_scope() as s:
+        cutoff = utcnow() - timedelta(hours=ttl_hours)
+        rows = list(
+            (await s.execute(select(Upload).where(Upload.status == "uploaded", Upload.created_at < cutoff))).scalars()
+        )
+        for u in rows:
+            p = settings.staging_dir / Path(u.staging_path)
+            p.unlink(missing_ok=True)
+            u.status = "discarded"
+        return len(rows)

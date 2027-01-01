@@ -254,7 +254,32 @@ class Ids:
                 if uid in uids and ref and not self._refs[uid]:
                     self._refs[uid] = ref
 
-    async def complete(self, ref: str | None, uid: str | None) -> tuple[str | None, str | None]:
+    async def complete(self, ref: str | None, uid: str | None, *, strict: bool = True) -> tuple[str | None, str | None]:
+        if ref and uid:
+            if ref.startswith("lib:") and ref[4:] == uid:
+                return ref, uid
+            if not strict:
+                return ref, uid
+            if ref not in self._uids:
+                self._uids[ref] = await _uid_of_ref(self.s, ref)
+            known_uid = self._uids[ref]
+            if known_uid is None or known_uid != uid:
+                from app.models import FavoriteSubject
+
+                verified = (
+                    await self.s.execute(
+                        select(FavoriteSubject.id)
+                        .where(
+                            FavoriteSubject.target_type == "track",
+                            FavoriteSubject.ref == ref,
+                            FavoriteSubject.uid == uid,
+                        )
+                        .limit(1)
+                    )
+                ).first()
+                if verified is None:
+                    raise ValueError("Несогласованные ref и uid")
+            return ref, uid
         if ref and not uid:
             if ref not in self._uids:
                 self._uids[ref] = await _uid_of_ref(self.s, ref)
@@ -481,7 +506,11 @@ async def record_events(
             out.duplicates += 1
             continue
         seen.add(e.event_id)
-        ref, uid = await fill.complete(e.ref, e.uid) if e.target_type == "track" else (e.ref, None)
+        try:
+            ref, uid = await fill.complete(e.ref, e.uid) if e.target_type == "track" else (e.ref, None)
+        except ValueError as err:
+            out.rejected.append({"index": len(out.rejected), "event_id": e.event_id, "detail": str(err)})
+            continue
         if e.target_type == "track" and uid is None and ref:
             # `lib:<uid>` and a bare uid name a library track: resolved like a catalog ref
             uid = await track_uid_of(session, ref)
@@ -523,7 +552,7 @@ async def record_events(
 
             await remember(
                 session,
-                FavoriteTarget(target_type=e.target_type, ref=ref, uid=uid, target_data=e.target_data),
+                FavoriteTarget(target_type=e.target_type, ref=ref, uid=uid),
             )
         if (
             e.kind in PLAYBACK_KINDS

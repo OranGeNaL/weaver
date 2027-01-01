@@ -21,6 +21,14 @@ function tabOf(value: string | null): UserTab {
   return USER_TABS.find((tab) => tab.value === value)?.value ?? 'overview';
 }
 
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function parseHash(raw: string): Route {
   const hash = raw.replace(/^#/, '');
   const [pathPart, queryPart] = hash.split('?', 2);
@@ -30,7 +38,7 @@ export function parseHash(raw: string): Route {
   if (segments[0] === 'settings') {
     if (segments.length === 1) return { screen: 'settings', section: null, history: false };
     if (segments[1] === 'history') return { screen: 'settings', section: null, history: true };
-    if (segments.length === 2) return { screen: 'settings', section: decodeURIComponent(segments[1]), history: false };
+    if (segments.length === 2) return { screen: 'settings', section: safeDecode(segments[1]), history: false };
     return { screen: 'settings', section: null, history: false };
   }
   if (segments[0] === 'users') {

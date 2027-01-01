@@ -193,13 +193,23 @@ async def test_summary_excludes_future_checkpoints(env):
 
 async def test_summary_unifies_verified_aliases_after_library_deletion(env):
     from app.db import session_scope
-    from app.models import Track
+    from app.models import FavoriteSubject, Track
 
     c = env["client"]
     now = datetime.now(UTC) - timedelta(seconds=10)
     async with session_scope() as s:
         track = (await s.execute(select(Track).where(Track.uid == KROVI))).scalar_one()
         await s.delete(track)
+        s.add(
+            FavoriteSubject(
+                target_type="track",
+                canonical_key="ref:dz:100",
+                ref="dz:100",
+                uid=KROVI,
+                aliases=["ref:dz:100", f"uid:{KROVI}"],
+                data={},
+            )
+        )
     await post(c, ev("finish", when=now, ref="dz:100", device_id="dev", playback_id="a", listened_ms=30000))
     await post(c, ev("finish", when=now, ref="dz:100", uid=KROVI, device_id="dev", playback_id="b", listened_ms=40000))
     day = now.date().isoformat()

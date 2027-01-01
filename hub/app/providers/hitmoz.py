@@ -21,7 +21,17 @@ from selectolax.lexbor import LexborNode as Node
 
 from app.config import HitmozCfg
 from app.net import RETRY_STATUSES, RateLimiter, make_client, request_with_backoff
-from app.providers.base import Candidate, ProviderError, ProviderUnavailable, StreamSource, TrackQuery
+from app.net_guard import EgressError, validate_url
+from app.providers.base import (
+    Candidate,
+    ProviderError,
+    ProviderUnavailable,
+    StreamSource,
+    TrackQuery,
+    safe_staging_path,
+    server_filename,
+    validate_provider_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -406,16 +416,36 @@ async def download_audio(
     base_delay: float = 1.5,
     label: str = "provider",
 ) -> Path:
-    """Stream `url` (following redirects) to `dest` via `dest.part`; verify audio content type and size."""
+    """Stream `url` (manual redirects, SSRF guard) to `dest` via `dest.part`; verify type and size."""
+    from urllib.parse import urljoin
+
     part = dest.with_name(dest.name + ".part")
     resp: httpx.Response | None = None
+    max_bytes = 1024 * 1024 * 1024
     try:
         for attempt in range(retries + 1):
             if limiter:
                 await limiter.wait()
             try:
-                req = client.build_request("GET", url, headers=headers)
-                resp = await client.send(req, stream=True, follow_redirects=True)
+                current = url
+                resp = None
+                for _hop in range(6):
+                    try:
+                        await validate_url(current)
+                    except EgressError as e:
+                        raise ProviderError(f"{label}: недопустимый адрес скачивания") from e
+                    req = client.build_request("GET", current, headers=headers)
+                    resp = await client.send(req, stream=True, follow_redirects=False)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        await resp.aclose()
+                        if not location:
+                            raise ProviderError(f"{label}: пустой редирект")
+                        current = urljoin(current, location)
+                        continue
+                    break
+                else:
+                    raise ProviderError(f"{label}: слишком много редиректов")
             except (httpx.TransportError, httpx.TimeoutException) as e:
                 if attempt >= retries:
                     raise ProviderError(f"{label}: ошибка сети при скачивании: {e!r}") from e
@@ -434,6 +464,8 @@ async def download_audio(
         if not (ctype.startswith("audio/") or ctype == "application/octet-stream"):
             raise ProviderError(f"{label}: вместо аудио пришёл {ctype or 'неизвестный тип'}")
         total = int(resp.headers.get("content-length") or 0) or None
+        if total is not None and total > max_bytes:
+            raise ProviderError(f"{label}: файл слишком большой")
         if total is not None and total < MIN_AUDIO_BYTES:
             raise ProviderError(f"{label}: файл слишком мал ({total} байт)")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -444,6 +476,8 @@ async def download_audio(
             async for chunk in resp.aiter_bytes(64 * 1024):
                 buf += chunk
                 size += len(chunk)
+                if size > max_bytes:
+                    raise ProviderError(f"{label}: файл слишком большой")
                 if len(buf) >= 1024 * 1024:
                     await asyncio.to_thread(f.write, bytes(buf))
                     buf.clear()
@@ -676,7 +710,8 @@ class HitmozProvider:
         url = c.download_url
         if url.startswith("/"):
             url = (await self.base_url()) + url
-        dest = Path(dest_dir) / f"hitmoz_{c.provider_id}.mp3"
+        validate_provider_id(c.provider_id)
+        dest = safe_staging_path(Path(dest_dir), server_filename("hitmoz", ".mp3", c.provider_id))
         async with self.download_sem:
             return await download_audio(
                 self.client,

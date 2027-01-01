@@ -103,3 +103,12 @@ export async function setDisliked(t: DislikeTarget, on: boolean, quiet = false):
     return false;
   }
 }
+
+
+export function resetDislikes(): void {
+  rows = [];
+  loadedAt = 0;
+  loading = null;
+  version++;
+  for (const fn of subscribers) fn();
+}

@@ -18,7 +18,7 @@ def settings(tmp_path: Path) -> Settings:
     return Settings(
         models_dir=tmp_path / "models",
         music_root=tmp_path / "music",
-        token="",
+        token="test-embedder-token",
         model="fake",
         device="cpu",
         batch=8,

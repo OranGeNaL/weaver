@@ -523,8 +523,11 @@ def test_malformed_range_serves_the_whole_file():
     from app import listen
     from app.api import media
 
-    assert listen._parse_range("bytes=abc-def", 100) == (0, None, False)
-    assert media._parse_range("bytes=abc-def", 100) == (0, None, False)
+    assert listen._parse_range("bytes=abc-def", 128) == (0, None, False)
+    import pytest
+
+    with pytest.raises(media.InvalidRange):
+        media._parse_range("bytes=abc-def", 128)
 
 
 async def test_media_endpoint_full_get_returns_404_when_the_object_is_missing(hub_env, db_url):

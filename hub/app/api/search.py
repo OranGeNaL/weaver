@@ -11,10 +11,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import listen
+from app import listen, rate_limits
 from app.api.library import track_out
 from app.api.schemas import ProviderSearchOut, SearchHistoryIn, SearchHistoryOut, SearchOut, SearchTracksOut
 from app.auth import current_user
+from app.candidate_tokens import with_token
 from app.catalog.models import CatalogTrack, SearchResults
 from app.config import get_settings
 from app.db import get_session
@@ -109,6 +110,8 @@ async def search(
     user: User = Depends(current_user),
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
     q = q.strip()
     out = SearchOut(library=[track_out(t) for t in await search_library(s, q)])
     res: SearchResults | None = None
@@ -151,6 +154,8 @@ async def search_tracks(
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
     """More catalog tracks for `/api/search` (Deezer only: the hitmoz fallback has no pages)."""
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
     if svc.deezer is None:
         return SearchTracksOut()
     try:
@@ -200,7 +205,10 @@ async def search_providers(
             return ranked or raw
         return raw
 
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
     for lst in await asyncio.gather(*(one(n) for n in names)):
         out.candidates.extend(lst)
     await listen.remember_files(out.candidates)
+    out.candidates = [with_token(c) for c in out.candidates]
     return out

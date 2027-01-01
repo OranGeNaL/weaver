@@ -15,11 +15,11 @@ from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import tokens
+from app import rate_limits, tokens
 from app.config import get_settings
 from app.db import get_session, session_scope
 from app.models import LoginAttempt, RefreshToken, User, utcnow
-from app.passwords import verify_password
+from app.passwords import hash_password, needs_rehash, verify_password_or_dummy
 
 log = logging.getLogger(__name__)
 
@@ -54,10 +54,9 @@ class AuthResult:
 
 
 def _cookies_secure(request: Request) -> bool:
-    settings = get_settings()
-    if settings.public_hub_url.startswith("https://"):
-        return True
-    return request.url.scheme == "https"
+    from app.http_security import is_https
+
+    return is_https(request, get_settings())
 
 
 def set_auth_cookies(
@@ -156,14 +155,39 @@ async def find_user_for_login(s: AsyncSession, login: str) -> User | None:
     return (await s.execute(select(User).where(User.email == login.lower()))).scalar_one_or_none()
 
 
-async def password_login(s: AsyncSession, login: str, password: str, device_id: str) -> AuthResult:
-    """Checks the local password (with the Postgres attempt limiter) and issues a pair of tokens."""
+async def password_login(
+    s: AsyncSession, login: str, password: str, device_id: str, client_ip: str = "unknown"
+) -> AuthResult:
+    """Checks the local password with Postgres per-IP/per-account buckets and issues a pair of tokens."""
+    cfg = get_settings().cfg.security
+    ip_result = await rate_limits.consume(f"login:ip:{client_ip}", cfg.login_ip_limit, cfg.login_ip_window_s)
+    if not ip_result.allowed:
+        raise HTTPException(
+            429,
+            "Слишком много попыток входа. Попробуйте позже.",
+            headers={"Retry-After": str(ip_result.retry_after)},
+        )
     name = _attempt_key(login)
-    await check_rate(s, name)
     user = await find_user_for_login(s, login)
-    if user is None or not verify_password(user.password_hash, password):
+    stored_hash = user.password_hash if user is not None and user.password_hash else None
+    ok = verify_password_or_dummy(stored_hash, password)
+    if not ok:
+        canonical = f"user:{user.id}" if user is not None else f"name:{name}"
+        acct = await rate_limits.consume(
+            f"login:account:{canonical}", cfg.login_account_limit, cfg.login_account_window_s
+        )
         await record_failure(name)
+        if not acct.allowed:
+            raise HTTPException(
+                429,
+                "Слишком много попыток входа. Попробуйте позже.",
+                headers={"Retry-After": str(acct.retry_after)},
+            )
         raise HTTPException(401, "Неверный логин или пароль")
+    if user is None:  # pragma: no cover - verify_password_or_dummy returns False without a user
+        raise HTTPException(401, "Неверный логин или пароль")
+    if stored_hash and needs_rehash(stored_hash):
+        user.password_hash = hash_password(password)
     user.last_seen_at = utcnow()
     pair = await tokens.issue_pair(s, user, device_id)
     log.info("signed in %s", user.username, extra={"user_id": user.id})
@@ -212,7 +236,13 @@ async def current_user(request: Request, s: AsyncSession = Depends(get_session, 
         claims = tokens.decode_access(token)
     except tokens.TokenError as e:
         raise HTTPException(401, "Сессия истекла, войдите снова") from e
-    user = await s.get(User, int(claims["sub"]))
+    fid = claims.get("fid")
+    if not isinstance(fid, str) or not fid:
+        raise HTTPException(401, "Сессия устарела, войдите снова")
+    user_id = int(claims["sub"])
+    if not await tokens.has_live_family(s, user_id, fid):
+        raise HTTPException(401, "Сессия отозвана, войдите снова")
+    user = await s.get(User, user_id)
     if user is None:
         raise HTTPException(401, "Требуется вход")
     now = utcnow()

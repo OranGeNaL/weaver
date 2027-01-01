@@ -4,8 +4,8 @@
 # External access is handled outside this stack (NetBird or another VPN/mesh).
 # Start / update:  docker compose up -d (hub and embedder are built first)
 # Stop: docker compose down
-# Settings come from .env (copy .env.example). MUSIC_ROOT is an absolute path
-# on the Linux host.
+# Settings come from .env (copy .env.example, chmod 600 .env). MUSIC_ROOT is an
+# absolute path on the Linux host. Copy config.example.yaml to config.yaml.
 name: weaver
 
 x-logging: &logging
@@ -14,23 +14,29 @@ x-logging: &logging
     max-size: "5m"
     max-file: "3"
 
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
-  # The Hub's database. Credentials come from .env; the Hub reaches
-  # it over the compose network as postgres:5432.
-  # External Postgres: point DATABASE_URL in .env at it
-  # and drop this service.
-  # Library bytes: S3-compatible RustFS by default. An external S3 is used by pointing
-  # S3_ENDPOINT/S3_* in .env at it and dropping this service.
   rustfs:
-    image: rustfs/rustfs:1.0.0-alpha.80
+    image: >-
+      rustfs/rustfs:1.0.0@sha256:1111111111111111111111111111111111111111111111111111111111111111
     container_name: weaver_rustfs
     restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    networks: [backend]
     environment:
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-hub}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+    # console is reachable only from loopback
+    ports:
+      - "127.0.0.1:9001:9001"
     expose:
       - "9000"
     volumes:
@@ -44,16 +50,18 @@ services:
     logging: *logging
 
   postgres:
-    # pgvector/pgvector:pg17 is the same Postgres 17 with the `vector` extension files (the stock postgres:17
-    # image has none). Existing postgres-data volumes stay compatible: the extension is created by migration.
-    image: pgvector/pgvector:pg17
+    image: >-
+      pgvector/pgvector:pg17@sha256:2222222222222222222222222222222222222222222222222222222222222222
     container_name: weaver_postgres
     restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    networks: [backend]
+    tmpfs: ["/tmp", "/run/postgresql"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hub}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-hub}
-      # Cyrillic case-insensitive search needs UTF8 and a non-C ctype
       POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C.UTF-8
     volumes:
       - postgres-data:/var/lib/postgresql/data
@@ -74,11 +82,13 @@ services:
       context: .
       dockerfile: hub/Dockerfile
     image: weaver-hub:local
-    # build the local image before starting
-    # (equivalent to `docker compose up --build`)
     pull_policy: build
     container_name: weaver_hub
     restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp", "/run"]
+    networks: [default, backend]
     depends_on:
       youtube-pot:
         condition: service_healthy
@@ -87,72 +97,88 @@ services:
       rustfs:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      # bind to VPN/loopback by default (HUB_BIND_ADDRESS overrides)
+      - "${HUB_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     env_file: .env
-    # host services (Ollama, an outbound proxy) are reachable as
-    # host.docker.internal on Linux too
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       MUSIC_ROOT: /music
       DATA_DIR: /data
       CONFIG_FILE: /config/config.yaml
-      # from .env (default: postgres://hub@postgres/hub)
+      BACKUPS_DIR: /backups
+      DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-hub}:${POSTGRES_PASSWORD:?set it}\
+        @postgres:5432/${POSTGRES_DB:-hub}"
       YTDLP_POT_BASE_URL: http://youtube-pot:4416
       YTDLP_CACHE_DIR: /data/yt-dlp-cache
-      # production refuses the dev-only fs backend: library bytes live in the bucket
       ENVIRONMENT: ${ENVIRONMENT:-production}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-s3}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://rustfs:9000}
       S3_BUCKET: ${S3_BUCKET:-weaver}
       S3_REGION: ${S3_REGION:-us-east-1}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-hub}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
       S3_PATH_STYLE: ${S3_PATH_STYLE:-true}
       STORAGE_CACHE_MAX_BYTES: ${STORAGE_CACHE_MAX_BYTES:-10737418240}
       HUB_INTERNAL_URL: ${HUB_INTERNAL_URL:-http://hub:8080}
+      EMBEDDER_TOKEN: ${EMBEDDER_TOKEN:?set EMBEDDER_TOKEN in .env}
+      MEDIA_BLOB_TOKEN: ${MEDIA_BLOB_TOKEN:?set MEDIA_BLOB_TOKEN in .env}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:?required}
+      BACKUP_AGE_IDENTITY: ${BACKUP_AGE_IDENTITY:-/backups/backup.age.key}
+      TRUSTED_FORWARDED_IPS: ${TRUSTED_FORWARDED_IPS:-127.0.0.1}
+      FORWARDED_ALLOW_IPS: ${TRUSTED_FORWARDED_IPS:-127.0.0.1}
     volumes:
       - hub-data:/data
       - ${MUSIC_ROOT}:/music
+      - hub-backups:/backups
       - ./config.yaml:/config/config.yaml:ro
       - soulseek-downloads:/soulseek-downloads
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5).status == 200 else 1)"]
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request,sys;
+          sys.exit(0 if urllib.request.urlopen(
+          'http://127.0.0.1:8080/healthz', timeout=5).status == 200 else 1)
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 20s
     logging: *logging
 
-  # PO tokens for yt-dlp's mweb client. Internal only: no host port or cookie/music mounts.
-  # Keep the image version in sync with bgutil-ytdlp-pot-provider in hub/pyproject.toml.
   youtube-pot:
-    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    image: >-
+      brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:3333333333333333333333333333333333333333333333333333333333333333
     container_name: weaver_youtube_pot
     restart: unless-stopped
     init: true
-    # host services (an outbound proxy) are reachable as
-    # host.docker.internal on Linux too
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    networks: [default]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     expose:
       - "4416"
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4416/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4416/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]  # noqa
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
     logging: *logging
 
-  # Soulseek daemon, only with COMPOSE_PROFILES=soulseek (.env). The Hub talks to it over the compose network
-  # (SLSKD_API_KEY) and takes finished files from the shared volume, removing them after the import.
   slskd:
-    image: slskd/slskd:0.26.2
+    image: >-
+      slskd/slskd:0.26.2@sha256:4444444444444444444444444444444444444444444444444444444444444444
     profiles: [soulseek]
     restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    networks: [default]
     environment:
       SLSKD_SLSK_USERNAME: ${SLSKD_SLSK_USERNAME:-}
       SLSKD_SLSK_PASSWORD: ${SLSKD_SLSK_PASSWORD:-}
@@ -167,36 +193,34 @@ services:
       - soulseek-downloads:/downloads
     logging: *logging
 
-  # Audio/text vectors (MuQ-MuLan) for mixes and «Моя волна» — MIXES.md, section 4.2. Only the compose network
-  # reaches it (no published port): the Hub calls http://embedder:8090 (EMBEDDER_URL).
   embedder:
     build: ./embedder
     image: weaver-embedder:local
-    # build the local image before starting
-    # (equivalent to `docker compose up --build`)
     pull_policy: build
     container_name: weaver_embedder
     restart: unless-stopped
+    <<: *hardening
+    read_only: true
+    tmpfs: ["/tmp"]
+    networks: [default, backend]
     expose:
       - "8090"
     environment:
-      EMBEDDER_TOKEN: ${EMBEDDER_TOKEN:-}
-      # the Hub's /api/media/blob/<sha256> fallback when a presigned URL is unavailable
-      MEDIA_BLOB_TOKEN: ${MEDIA_BLOB_TOKEN:-}
+      EMBEDDER_TOKEN: ${EMBEDDER_TOKEN:?set EMBEDDER_TOKEN in .env}
+      MEDIA_BLOB_TOKEN: ${MEDIA_BLOB_TOKEN:?set MEDIA_BLOB_TOKEN in .env}
       HUB_INTERNAL_URL: ${HUB_INTERNAL_URL:-http://hub:8080}
-      # the same model identity as the Hub's EMBEDDER_MODEL_REPO (embedding space identity)
       EMBEDDER_MODEL_REPO: ${EMBEDDER_MODEL_REPO:-OpenMuQ/MuQ-MuLan-large}
+      EMBEDDER_ALLOWED_URL_HOSTS: ${EMBEDDER_ALLOWED_URL_HOSTS:-hub,rustfs,*.dzcdn.net}
+      EMBEDDER_MAX_ITEMS: ${EMBEDDER_MAX_ITEMS:-500}
+      EMBEDDER_MAX_TOTAL_MB: ${EMBEDDER_MAX_TOTAL_MB:-120}
+      EMBEDDER_RATE_PER_MIN: ${EMBEDDER_RATE_PER_MIN:-120}
       MODELS_DIR: /models
       HF_HOME: /models/hf
       MUSIC_ROOT: /music
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
-      # weights (~3 GB) are downloaded on the first request and kept here, not in the image
       - embedder-models:/models
       - ${MUSIC_ROOT}/library:/music:ro
-    # loading the model onto the GPU peaks at ~3.4 GB (with the checkpoint's page cache), working ~2.5 GB; a runaway
-    # is killed here instead of taking down the whole host. No swap.
-    # EMBEDDER_DEVICE=cpu needs ~7 GB: raise both limits first.
     mem_limit: 4g
     memswap_limit: 4g
     deploy:
@@ -207,19 +231,31 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5).status == 200 else 1)"]
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os,urllib.request,sys;
+          req=urllib.request.Request('http://127.0.0.1:8090/healthz',
+          headers={'Authorization': 'Bearer ' + os.environ['EMBEDDER_TOKEN']});
+          sys.exit(0 if urllib.request.urlopen(req, timeout=5).status == 200 else 1)"
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 20s
     logging: *logging
 
+networks:
+  # internal only: postgres and rustfs are unreachable from the internet-facing services' other peers
+  backend:
+    internal: true
+  default:
+    driver: bridge
+
 volumes:
-  # Service state lives in named Docker volumes on the Linux host.
-  # The Hub writes daily pg_dump backups into MUSIC_ROOT/.backups.
   postgres-data:
   rustfs-data:
   hub-data:
+  hub-backups:
   embedder-models:
   slskd-data:
   soulseek-downloads:

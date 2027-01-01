@@ -292,7 +292,9 @@ def test_soulseek_is_off_without_its_account(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     assert not Settings().soulseek_enabled
     assert not Settings(slskd_api_key="k", slskd_slsk_username="me").soulseek_enabled
-    assert Settings(slskd_api_key="k", slskd_slsk_username="me", slskd_slsk_password="p").soulseek_enabled
+    assert Settings(
+        slskd_api_key="k", slskd_slsk_username="me", slskd_slsk_password="AnyPassword-2027!"
+    ).soulseek_enabled
 
 
 async def test_download_import_scan_playlist_dedupe(env):

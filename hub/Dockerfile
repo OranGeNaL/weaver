@@ -4,7 +4,7 @@
 FROM node:22.20.0-bookworm-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json* ./
-RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
@@ -12,7 +12,7 @@ RUN npm run build
 FROM node:22.20.0-bookworm-slim AS admin
 WORKDIR /src/admin
 COPY admin/package.json admin/package-lock.json* ./
-RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY admin/ ./
 RUN npm run build
 
@@ -24,7 +24,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy \
     PATH=/opt/venv/bin:$PATH
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata curl gnupg \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata curl gnupg age \
     && rm -rf /var/lib/apt/lists/*
 # pg_dump/pg_restore must match the server (17): Debian bookworm ships 15, so take the client from PGDG
 RUN install -d /usr/share/postgresql-common/pgdg \
@@ -43,5 +43,9 @@ COPY hub/ ./
 RUN rm -rf /app/.venv /app/data && uv sync --frozen --no-dev
 COPY --from=web /src/hub/app/static /app/app/static
 COPY --from=admin /src/hub/app/admin_static /app/app/admin_static
+RUN groupadd --gid 10001 weaver && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin weaver \
+    && mkdir -p /app/data /backups && chown -R 10001:10001 /app /backups
+ENV FORWARDED_ALLOW_IPS=127.0.0.1
+USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--no-access-log"]

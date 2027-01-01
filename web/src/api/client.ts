@@ -276,7 +276,9 @@ export const api = {
   deleteInvite: (id: number) => request<OkOut>('DELETE', `/api/admin/invites/${id}`),
 
   soulseekStatus: (search = false, signal?: AbortSignal) =>
-    request<SoulseekStatusOut>('GET', withQuery('/api/system/soulseek', { search: search ? 'true' : undefined }), { signal }),
+    search
+      ? request<SoulseekStatusOut>('POST', '/api/system/soulseek/search', { json: {}, signal })
+      : request<SoulseekStatusOut>('GET', '/api/system/soulseek', { signal }),
 
   // search / catalog
   search: (q: string, signal?: AbortSignal) => cachedGet<SearchOut>(withQuery('/api/search', { q }), signal),
@@ -298,6 +300,7 @@ export const api = {
   listen: (ref: string, signal?: AbortSignal) => request<ListenOut>('GET', withQuery('/api/listen', { ref }), { signal }),
   // the catalog tracks on screen, top first: the Hub picks their files in the background (replaces the last list)
   listenPrefetch: (refs: string[]) => request<{ queued: number }>('POST', '/api/listen/prefetch', { json: { refs } }),
+  listenListened: (ref: string) => request<{ ok: boolean }>('POST', '/api/listen/listened', { json: { ref } }),
 
   // downloads
   download: (body: DownloadIn, signal?: AbortSignal) => request<DownloadBatchOut>('POST', '/api/downloads', { json: body, signal }),

@@ -33,6 +33,9 @@ async def running(settings: Settings, factory=None):
     model = FakeModel()
     app = create_app(settings, factory or (lambda s: model))
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://embedder") as c:
+        headers = {"Authorization": f"Bearer {settings.token}"} if settings.token else {}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://embedder", headers=headers
+        ) as c:
             c.app, c.model = app, model
             yield c

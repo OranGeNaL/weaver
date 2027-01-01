@@ -72,7 +72,10 @@ def gpu_free_mb() -> int | None:
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits", "-i", "0"],
-            capture_output=True, text=True, timeout=10, check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
         ).stdout
         return int(out.strip().splitlines()[0])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
@@ -121,7 +124,10 @@ def _submodels_without_weights():
         def from_pretrained(name, cache_dir=None, **_):
             return XLMRobertaModel(XLMRobertaConfig.from_pretrained(name, cache_dir=cache_dir))
 
-    with mock.patch.object(MuQ, "from_pretrained", muq_from_config), mock.patch.object(text, "XLMRobertaModel", Roberta):
+    with (
+        mock.patch.object(MuQ, "from_pretrained", muq_from_config),
+        mock.patch.object(text, "XLMRobertaModel", Roberta),
+    ):
         yield
 
 
@@ -188,7 +194,9 @@ class MuQMuLan:
         self.name = settings.model_repo
         self.clip_batch = settings.clip_batch
         # autocast dtype of the audio tower, None — plain fp32
-        self.amp = {"fp16": torch.float16, "bf16": torch.bfloat16}.get(settings.precision) if self.device == "cuda" else None
+        self.amp = (
+            {"fp16": torch.float16, "bf16": torch.bfloat16}.get(settings.precision) if self.device == "cuda" else None
+        )
         try:
             self.model = load_muq_mulan(settings.model_repo, str(settings.models_dir / "hf"), self.device)
         except BaseException:
@@ -217,7 +225,10 @@ class MuQMuLan:
         per_song = [self._clips(w) for w in wavs]
         clips = np.concatenate(per_song)
         latents = []
-        with torch.inference_mode(), torch.autocast("cuda", dtype=self.amp or torch.float16, enabled=self.amp is not None):
+        with (
+            torch.inference_mode(),
+            torch.autocast("cuda", dtype=self.amp or torch.float16, enabled=self.amp is not None),
+        ):
             for i in range(0, len(clips), self.clip_batch):
                 x = torch.from_numpy(clips[i : i + self.clip_batch]).to(self.device)
                 latents.append(self.model.mulan_module.get_audio_latents(x).float().cpu().numpy())

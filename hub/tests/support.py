@@ -16,7 +16,7 @@ import httpx2
 
 @asynccontextmanager
 async def app_client(
-    app: Any, login: tuple[str, str] | None = ("admin", "adminpw")
+    app: Any, login: tuple[str, str] | None = ("admin", "AdminPass-2027!")
 ) -> AsyncIterator[httpx.AsyncClient]:
     """An HTTP client talking to the app in-process; signed in when `login` is given."""
     transport = httpx.ASGITransport(app=app)

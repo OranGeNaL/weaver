@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import plays
+from app import plays, rate_limits
 from app.api.schemas import (
     DislikeIn,
     DislikeOut,
@@ -32,6 +32,12 @@ async def events(
 ):
     if body.expected_user_id is not None and body.expected_user_id != user.id:
         raise HTTPException(409, "Listening events belong to another account")
+    from app.config import get_settings
+
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(f"plays:{user.id}", cfg.listen_limit, cfg.listen_window_s)
+    if len(body.events) > 200:
+        raise HTTPException(422, "Слишком много событий в одном запросе")
     r = await plays.record_events(s, user.id, body.events)
     # a catalog track the app played from its precache never asked the stream as a listen: its `start` is one
     # (a track of an economy import is downloaded once listened to)

@@ -14,6 +14,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --extra gpu --no-install-project
 COPY . ./
-RUN rm -rf /app/.venv && uv sync --frozen --no-dev --extra gpu
+RUN rm -rf /app/.venv && uv sync --frozen --no-dev --extra gpu \
+    && groupadd --gid 10001 weaver && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin weaver \
+    && mkdir -p /models /app/data && chown -R 10001:10001 /app /models
+USER 10001:10001
 EXPOSE 8090
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8090", "--no-access-log"]

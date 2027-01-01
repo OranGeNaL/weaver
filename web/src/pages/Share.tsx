@@ -31,6 +31,12 @@ export function SharePage() {
         setPhase({ kind: 'empty' });
         return;
       }
+      // ignore stale payloads older than 10 minutes and clear them
+      if (!payload.ts || Date.now() - payload.ts > 10 * 60 * 1000) {
+        await clearShare().catch(() => undefined);
+        setPhase({ kind: 'empty' });
+        return;
+      }
       await clearShare().catch(() => undefined);
 
       const images = payload.files.filter((f) => f.type.startsWith('image/'));

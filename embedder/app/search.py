@@ -32,9 +32,7 @@ def _center(vecs: np.ndarray, weights: np.ndarray) -> np.ndarray | None:
     return c / n if n > 1e-12 else None
 
 
-def score(
-    candidates: dict[str, np.ndarray], profile: dict[str, tuple[np.ndarray, float]], *, top: int
-) -> list[Scored]:
+def score(candidates: dict[str, np.ndarray], profile: dict[str, tuple[np.ndarray, float]], *, top: int) -> list[Scored]:
     """Each candidate: cosine to the weighted center of the positive profile keys (`pos`) and of the negative ones
     (`neg`, weights taken by absolute value), `score = pos − 0.5·neg`, the `top` nearest positive keys and the
     nearest negative one. A candidate that is itself in the profile is not its own neighbour."""

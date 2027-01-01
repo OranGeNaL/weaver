@@ -178,7 +178,7 @@ def pending_cookie(client: httpx.AsyncClient) -> dict:
 
 async def test_login_is_local(env):
     async with env["client"]() as c:
-        r = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 200, r.text
         assert r.json()["username"] == "admin" and r.json()["is_admin"] is True
         me = (await c.get("/api/auth/me")).json()
@@ -194,41 +194,53 @@ async def test_wrong_password_and_unknown_user(env):
 async def test_login_attempts_are_limited_in_postgres(env):
     from sqlalchemy import func, select
 
+    from app.config import get_settings
     from app.db import session_scope
     from app.models import LoginAttempt
 
+    cfg = get_settings().cfg.security
+    cfg.login_ip_limit = 4
+    cfg.login_account_limit = 3
     async with env["client"]() as c:
         for _ in range(3):
             assert (await c.post("/api/auth/login", json={"username": "admin", "password": "wrong"})).status_code == 401
-        r = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 429, r.text
         assert int(r.headers["retry-after"]) > 0
     async with session_scope() as s:  # the limiter lives in the database: a restart does not forget it
         assert (await s.execute(select(func.count(LoginAttempt.id)))).scalar_one() == 3
     async with env["client"]() as c:
-        assert (await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})).status_code == 429
+        assert (
+            await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+        ).status_code == 429
 
 
 async def test_stale_attempts_do_not_limit_forever(env):
-    from sqlalchemy import update
+    from sqlalchemy import delete
 
+    from app.config import get_settings
     from app.db import session_scope
-    from app.models import LoginAttempt, utcnow
+    from app.models import RateLimit
 
+    cfg = get_settings().cfg.security
+    cfg.login_account_limit = 3
+    cfg.login_ip_limit = 10
     async with env["client"]() as c:
         for _ in range(3):
             await c.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
     async with session_scope() as s:
-        await s.execute(update(LoginAttempt).values(attempted_at=utcnow() - timedelta(minutes=5)))
+        await s.execute(delete(RateLimit))
     async with env["client"]() as c:
-        assert (await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})).status_code == 200
+        assert (
+            await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+        ).status_code == 200
 
 
 async def test_sessions_and_logout(env):
     async with env["client"]() as phone, env["client"]() as laptop:
         for c in (phone, laptop):
             assert (
-                await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+                await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
             ).status_code == 200
         listed = (await phone.get("/api/auth/sessions")).json()["sessions"]
         # the fixture's admin client, the phone and the laptop
@@ -247,7 +259,7 @@ async def test_sessions_and_logout(env):
 
 async def test_refresh_rotates_and_a_parallel_replay_gets_the_same_pair(env):
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         old = c.cookies.get("hm_refresh", path="/api/auth")
         first = await c.post("/api/auth/refresh")
         assert first.status_code == 200, first.text
@@ -268,7 +280,7 @@ async def test_refresh_reuse_outside_the_window_revokes_the_session(env):
     from app.models import RefreshToken, utcnow
 
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         old = c.cookies.get("hm_refresh", path="/api/auth")
         assert (await c.post("/api/auth/refresh")).status_code == 200
         async with session_scope() as s:  # the idempotency window is 10 seconds
@@ -291,7 +303,9 @@ async def test_bootstrap_from_environment_is_idempotent(env):
     from app.models import User
 
     async with env["client"]() as c:
-        assert (await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})).status_code == 200
+        assert (
+            await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+        ).status_code == 200
     await bootstrap_from_env()
     async with session_scope() as s:
         users = list((await s.execute(select(User))).scalars())
@@ -306,17 +320,21 @@ async def test_no_default_admin_without_environment(fresh_env):
 
     async with fresh_env["client"]() as c:
         assert (await c.post("/api/auth/login", json={"username": "admin", "password": "admin"})).status_code == 401
-        assert (await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})).status_code == 401
+        assert (
+            await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+        ).status_code == 401
     async with session_scope() as s:
         assert (await s.execute(select(func.count(User.id)))).scalar_one() == 0
 
 
 async def test_bootstrap_token_creates_the_admin_once(fresh_env):
     async with fresh_env["client"]() as c:
-        r = await c.post("/api/auth/bootstrap", json={"token": "wrong", "username": "boss", "password": "boss-pass1"})
+        r = await c.post(
+            "/api/auth/bootstrap", json={"token": "wrong", "username": "boss", "password": "BossPass-2027!1"}
+        )
         assert r.status_code == 401
         r = await c.post(
-            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss", "password": "boss-pass1"}
+            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss", "password": "BossPass-2027!1"}
         )
         assert r.status_code == 200, r.text
         assert r.json()["is_admin"] is True and r.json()["must_change_password"] is True
@@ -325,7 +343,7 @@ async def test_bootstrap_token_creates_the_admin_once(fresh_env):
         assert (await c.get("/api/auth/me")).status_code == 200
     async with fresh_env["client"]() as c:
         r = await c.post(
-            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss2", "password": "boss-pass2"}
+            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss2", "password": "BossPass-2027!2"}
         )
         assert r.status_code == 409
 
@@ -346,24 +364,30 @@ async def test_bootstrap_rejects_a_weak_password(fresh_env):
 async def test_password_change_with_must_change_password_gate(fresh_env):
     async with fresh_env["client"]() as c:
         await c.post(
-            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss", "password": "boss-pass1"}
+            "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss", "password": "BossPass-2027!1"}
         )
         assert (await c.post("/api/auth/refresh")).status_code == 200  # refresh is allowed
-        r = await c.post("/api/auth/password", json={"current_password": "nope", "new_password": "new-pass1"})
+        r = await c.post("/api/auth/password", json={"current_password": "nope", "new_password": "NewPass-2027!1"})
         assert r.status_code == 401
-        r = await c.post("/api/auth/password", json={"current_password": "boss-pass1", "new_password": "new-pass1"})
+        r = await c.post(
+            "/api/auth/password", json={"current_password": "BossPass-2027!1", "new_password": "NewPass-2027!1"}
+        )
         assert r.status_code == 200, r.text
         assert r.json()["must_change_password"] is False
         assert (await c.get("/api/admin/users")).status_code == 200
     async with fresh_env["client"]() as c:
-        assert (await c.post("/api/auth/login", json={"username": "boss", "password": "new-pass1"})).status_code == 200
+        assert (
+            await c.post("/api/auth/login", json={"username": "boss", "password": "NewPass-2027!1"})
+        ).status_code == 200
 
 
 async def test_password_change_revokes_the_other_devices(env):
     async with env["client"]() as phone, env["client"]() as laptop:
         for c in (phone, laptop):
-            await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
-        r = await phone.post("/api/auth/password", json={"current_password": "adminpw", "new_password": "adminpw2"})
+            await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+        r = await phone.post(
+            "/api/auth/password", json={"current_password": "AdminPass-2027!", "new_password": "AdminPass-2027!2"}
+        )
         assert r.status_code == 200, r.text
         # the current device still refreshes, the other one is out
         assert (await phone.post("/api/auth/refresh")).status_code == 200
@@ -374,11 +398,11 @@ async def test_cli_reset_sets_must_change_password(env):
     from app.bootstrap import reset_password
 
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
-    user = await reset_password("admin", "reset-pass1")
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
+    user = await reset_password("admin", "ResetPass-2027!1")
     assert user.must_change_password is True
     async with env["client"]() as c:
-        r = await c.post("/api/auth/login", json={"username": "admin", "password": "reset-pass1"})
+        r = await c.post("/api/auth/login", json={"username": "admin", "password": "ResetPass-2027!1"})
         assert r.status_code == 200 and r.json()["must_change_password"] is True
         assert (await c.get("/api/admin/users")).status_code == 403
 
@@ -392,13 +416,19 @@ async def test_register_with_invite_creates_a_local_user(env):
     async with env["client"]() as c:
         r = await c.post(
             "/api/auth/register",
-            json={"code": f" {inv['code'].replace('-', ' ').lower()} ", "username": "anna", "password": "secret1"},
+            json={
+                "code": f" {inv['code'].replace('-', ' ').lower()} ",
+                "username": "anna",
+                "password": "SecretPass-2027!",
+            },
         )
         assert r.status_code == 200, r.text
         assert r.json()["username"] == "anna" and not r.json()["is_admin"]
         assert (await c.get("/api/auth/me")).json()["username"] == "anna"
         # the code is spent
-        r = await c.post("/api/auth/register", json={"code": inv["code"], "username": "anna2", "password": "secret1"})
+        r = await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "anna2", "password": "SecretPass-2027!"}
+        )
         assert r.status_code == 400
         assert (await c.get("/api/admin/invites")).status_code == 403
         assert (await c.get("/api/admin/users")).status_code == 403
@@ -420,16 +450,18 @@ async def test_register_rejects_bad_input_and_keeps_the_code(env):
     inv = await make_invite(env["admin"])
     async with env["client"]() as c:
         for body, status in [
-            ({"code": "WRONG-CODE", "username": "anna", "password": "secret1"}, 400),
-            ({"code": inv["code"], "username": "ан на", "password": "secret1"}, 400),
+            ({"code": "WRONG-CODE", "username": "anna", "password": "SecretPass-2027!"}, 400),
+            ({"code": inv["code"], "username": "ан на", "password": "SecretPass-2027!"}, 400),
             ({"code": inv["code"], "username": "anna", "password": "123"}, 400),
             ({"code": inv["code"], "username": "anna", "password": "password"}, 400),
-            ({"code": inv["code"], "username": "Admin", "password": "secret1"}, 409),
+            ({"code": inv["code"], "username": "Admin", "password": "SecretPass-2027!"}, 409),
         ]:
             r = await c.post("/api/auth/register", json=body)
             assert r.status_code == status, (body, r.text)
         # nothing above spent the code; Cyrillic names are fine
-        r = await c.post("/api/auth/register", json={"code": inv["code"], "username": "Вера", "password": "secret1"})
+        r = await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "Вера", "password": "SecretPass-2027!"}
+        )
         assert r.status_code == 200, r.text
 
 
@@ -449,7 +481,7 @@ async def test_expired_and_deleted_invites(env):
     async with env["client"]() as c:
         for inv in (old, gone):
             r = await c.post(
-                "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "secret1"}
+                "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "SecretPass-2027!"}
             )
             assert r.status_code == 400
 
@@ -457,8 +489,12 @@ async def test_expired_and_deleted_invites(env):
 async def test_guessing_codes_is_limited(env):
     async with env["client"]() as c:
         for _ in range(30):
-            await c.post("/api/auth/register", json={"code": "AAAA-AAAA", "username": "x1", "password": "secret1"})
-        r = await c.post("/api/auth/register", json={"code": "AAAA-AAAA", "username": "x1", "password": "secret1"})
+            await c.post(
+                "/api/auth/register", json={"code": "AAAA-AAAA", "username": "x1", "password": "SecretPass-2027!"}
+            )
+        r = await c.post(
+            "/api/auth/register", json={"code": "AAAA-AAAA", "username": "x1", "password": "SecretPass-2027!"}
+        )
         assert r.status_code == 429
 
 
@@ -513,7 +549,12 @@ async def test_register_by_email(env, letters):
         assert code in letter["Subject"]
         r = await c.post(
             "/api/auth/email/register",
-            json={"email": "anna.k@mail.test", "code": other_code(code), "username": "anna", "password": "secret1"},
+            json={
+                "email": "anna.k@mail.test",
+                "code": other_code(code),
+                "username": "anna",
+                "password": "SecretPass-2027!",
+            },
         )
         assert r.status_code == 400 and "осталось попыток — 4" in r.json()["detail"]
         # typed by hand: spaces in the code, the address in another case
@@ -523,7 +564,7 @@ async def test_register_by_email(env, letters):
                 "email": "ANNA.K@mail.test",
                 "code": f" {code[:3]} {code[3:]} ",
                 "username": "anna",
-                "password": "secret1",
+                "password": "SecretPass-2027!",
             },
         )
         assert r.status_code == 200, r.text
@@ -532,14 +573,14 @@ async def test_register_by_email(env, letters):
         # the letter is spent, and the address has an account now
         r = await c.post(
             "/api/auth/email/register",
-            json={"email": "anna.k@mail.test", "code": code, "username": "anna2", "password": "secret1"},
+            json={"email": "anna.k@mail.test", "code": code, "username": "anna2", "password": "SecretPass-2027!"},
         )
         assert r.status_code == 400
-        assert (await c.post("/api/auth/email/code", json={"email": "anna.k@mail.test"})).status_code == 409
+        assert (await c.post("/api/auth/email/code", json={"email": "anna.k@mail.test"})).status_code == 200
     async with env["client"]() as c:  # sign-in by the email instead of the name
-        r = await c.post("/api/auth/login", json={"username": "Anna.K@Mail.test", "password": "secret1"})
+        r = await c.post("/api/auth/login", json={"username": "Anna.K@Mail.test", "password": "SecretPass-2027!"})
         assert r.status_code == 200 and r.json()["username"] == "anna"
-        r = await c.post("/api/auth/login", json={"username": "anna.k@mail.test", "password": "wrong1"})
+        r = await c.post("/api/auth/login", json={"username": "anna.k@mail.test", "password": "WrongPass-2027!1"})
         assert r.status_code == 401
     users = {u["username"]: u for u in (await env["admin"].get("/api/admin/users")).json()["users"]}
     assert users["anna"]["email"] == "anna.k@mail.test" and users["anna"]["invite_note"] is None
@@ -550,15 +591,15 @@ async def test_email_registration_keeps_the_code_on_bad_input(env, letters):
         await c.post("/api/auth/email/code", json={"email": "gleb@mail.test"})
         code = code_of(letters[-1])
         for body, status in [
-            ({"username": "ан на", "password": "secret1"}, 400),
+            ({"username": "ан на", "password": "SecretPass-2027!"}, 400),
             ({"username": "gleb", "password": "123"}, 400),
-            ({"username": "Admin", "password": "secret1"}, 409),
+            ({"username": "Admin", "password": "SecretPass-2027!"}, 409),
         ]:
             r = await c.post("/api/auth/email/register", json={"email": "gleb@mail.test", "code": code, **body})
             assert r.status_code == status, (body, r.text)
         r = await c.post(
             "/api/auth/email/register",
-            json={"email": "gleb@mail.test", "code": code, "username": "Глеб", "password": "secret1"},
+            json={"email": "gleb@mail.test", "code": code, "username": "Глеб", "password": "SecretPass-2027!"},
         )
         assert r.status_code == 200, r.text
 
@@ -570,13 +611,16 @@ async def test_email_codes_are_limited(env, letters, monkeypatch):
     from app.db import session_scope
     from app.models import EmailCode, utcnow
 
+    config.get_settings().cfg.security.email_ip_limit = 100
+    config.get_settings().cfg.security.email_ip_daily_limit = 1000
+
     async def age(minutes: int) -> None:
         async with session_scope() as s:
             for row in (await s.execute(select(EmailCode))).scalars():
                 row.created_at -= timedelta(minutes=minutes)
 
     def reg(email: str, code: str) -> dict:
-        return {"email": email, "code": code, "username": "aa", "password": "secret1"}
+        return {"email": email, "code": code, "username": "aa", "password": "SecretPass-2027!"}
 
     async with env["client"]() as c:
         for bad in ["", "anna", "anna@", "@mail.test", "an na@mail.test"]:
@@ -622,6 +666,8 @@ async def test_email_codes_are_limited(env, letters, monkeypatch):
         # the daily limit of the mailbox
         monkeypatch.setenv("EMAIL_DAILY_LIMIT", "7")  # as many as went out above
         config.get_settings.cache_clear()
+        config.get_settings().cfg.security.email_ip_limit = 100
+        config.get_settings().cfg.security.email_ip_daily_limit = 1000
         r = await c.post("/api/auth/email/code", json={"email": "d@mail.test"})
         assert r.status_code == 503 and "завтра" in r.json()["detail"]
     assert len(letters) == 7
@@ -632,7 +678,7 @@ async def test_email_registration_needs_smtp(env):
         assert (await c.post("/api/auth/email/code", json={"email": "a@mail.test"})).status_code == 404
         r = await c.post(
             "/api/auth/email/register",
-            json={"email": "a@mail.test", "code": "123456", "username": "aa", "password": "secret1"},
+            json={"email": "a@mail.test", "code": "123456", "username": "aa", "password": "SecretPass-2027!"},
         )
         assert r.status_code == 404
 
@@ -754,7 +800,7 @@ async def test_oidc_link_and_unlink(env):
         return_value=httpx.Response(200, json={"id_token": idp_token(sub="idp-admin", email="boss@mail.test")})
     )
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         await c.get("/api/auth/oidc/fake/start", params={"mode": "link"})
         pending = pending_cookie(c)
         env["mock"].post(f"{IDP}/token").mock(
@@ -768,7 +814,9 @@ async def test_oidc_link_and_unlink(env):
     # a link that belongs to another user cannot be taken over
     inv = await make_invite(env["admin"])
     async with env["client"]() as c:
-        await c.post("/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "secret1"})
+        await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "SecretPass-2027!"}
+        )
         await c.get("/api/auth/oidc/fake/start", params={"mode": "link"})
         pending = pending_cookie(c)
         env["mock"].post(f"{IDP}/token").mock(
@@ -795,7 +843,7 @@ async def test_oidc_unlink_is_refused_when_it_is_the_only_way_in(env):
         assert r.status_code == 409
         # with a password of its own the link may go
         assert (
-            await c.post("/api/auth/password", json={"current_password": None, "new_password": "own-pass1"})
+            await c.post("/api/auth/password", json={"current_password": None, "new_password": "OwnPass-2027!01"})
         ).status_code == 200
         r = await c.delete("/api/auth/oidc/link/fake")
         assert r.status_code == 200 and r.json()["oidc_links"] == []
@@ -854,7 +902,9 @@ async def test_link_google_to_a_password_account(env):
     # the same Google account can't go to a second user
     inv = await make_invite(admin)
     async with env["client"]() as c:
-        r = await c.post("/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "secret1"})
+        r = await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "SecretPass-2027!"}
+        )
         assert r.status_code == 200
         r = await c.post("/api/auth/google/link", json={"id_token": google_token(sub="g-admin")})
         assert r.status_code == 409
@@ -866,7 +916,9 @@ async def test_link_google_to_a_password_account(env):
 async def test_google_account_survives_a_password_change(env):
     await env["admin"].post("/api/auth/google/link", json={"id_token": google_token(sub="g-admin")})
     assert (
-        await env["admin"].post("/api/auth/password", json={"current_password": "adminpw", "new_password": "adminpw2"})
+        await env["admin"].post(
+            "/api/auth/password", json={"current_password": "AdminPass-2027!", "new_password": "AdminPass-2027!2"}
+        )
     ).status_code == 200
     async with env["client"]() as c:
         # the Google link is a way in of its own now: the password change did not break it
@@ -880,7 +932,9 @@ async def test_google_account_survives_a_password_change(env):
 async def test_admin_user_list_has_only_local_users(env):
     inv = await make_invite(env["admin"], "Анна")
     async with env["client"]() as c:
-        await c.post("/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "secret1"})
+        await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "SecretPass-2027!"}
+        )
     users = (await env["admin"].get("/api/admin/users")).json()["users"]
     assert {u["username"] for u in users} == {"admin", "anna"}
     assert all(u["in_hub"] and u["id"] is not None for u in users)
@@ -893,9 +947,11 @@ async def test_search_history_is_shared_between_sessions_and_isolated_between_ac
     inv = await make_invite(env["admin"], "Борис")
     async with env["client"]() as device, env["client"]() as other:
         assert (
-            await device.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+            await device.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         ).status_code == 200
-        await other.post("/api/auth/register", json={"code": inv["code"], "username": "boris", "password": "borispw"})
+        await other.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "boris", "password": "BorisPass-2027!1"}
+        )
         me = (await env["admin"].get("/api/auth/me")).json()
         other_me = (await other.get("/api/auth/me")).json()
         own_events = bus.subscribe(me["id"])
@@ -973,7 +1029,9 @@ async def test_admin_user_list_with_spending_and_songs(env):
 
     inv = await make_invite(env["admin"], "Анна")
     async with env["client"]() as c:
-        await c.post("/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "secret1"})
+        await c.post(
+            "/api/auth/register", json={"code": inv["code"], "username": "anna", "password": "SecretPass-2027!"}
+        )
     async with session_scope() as s:
         admin = (await s.execute(select(User).where(User.username == "admin"))).scalar_one()
         anna = (await s.execute(select(User).where(User.username == "anna"))).scalar_one()
@@ -1050,7 +1108,7 @@ def test_sha256_token_hash_is_stable():
 async def test_cookie_attributes(env):
     transport = httpx.ASGITransport(app=env["app"])
     async with httpx.AsyncClient(transport=transport, base_url="http://hub.test") as plain:
-        r = await plain.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await plain.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 200
         cookies = {c.name: c for c in plain.cookies.jar}
         access = r.headers.get_list("set-cookie")
@@ -1062,7 +1120,7 @@ async def test_cookie_attributes(env):
         assert not any("Secure" in c for c in access)
         assert "hm_session" in cookies and "hm_refresh" in cookies and "hm_device" in cookies
     async with httpx.AsyncClient(transport=transport, base_url="https://hub.test") as tls:
-        r = await tls.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await tls.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 200
         assert all(
             "Secure" in c for c in r.headers.get_list("set-cookie") if c.startswith(("hm_session", "hm_refresh"))
@@ -1072,6 +1130,11 @@ async def test_cookie_attributes(env):
 async def test_error_details_are_russian(env):
     import re
 
+    from app.config import get_settings
+
+    cfg = get_settings().cfg.security
+    cfg.login_ip_limit = 4
+    cfg.login_account_limit = 3
     cyrillic = re.compile(r"[А-Яа-яЁё]")
     async with env["client"]() as c:
         cases = [
@@ -1081,14 +1144,14 @@ async def test_error_details_are_russian(env):
         ]
         for response, status in cases:
             assert response.status_code == status, response.text
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         for _ in range(3):
             await c.post("/api/auth/login", json={"username": "admin", "password": "nope"})
-        limited = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        limited = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert limited.status_code == 429
         inv = await make_invite(env["admin"])
         taken = await c.post(
-            "/api/auth/register", json={"code": inv["code"], "username": "Admin", "password": "x1y2z3"}
+            "/api/auth/register", json={"code": inv["code"], "username": "Admin", "password": "XyPass-2027!12"}
         )
         assert taken.status_code == 409
     for response in (limited, taken):
@@ -1100,13 +1163,13 @@ async def test_secrets_are_not_logged(env, caplog):
 
     caplog.set_level(logging.DEBUG)
     async with env["client"]() as c:
-        r = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 200
         refresh = c.cookies.get("hm_refresh", path="/api/auth")
         access = c.cookies.get("hm_session")
         assert (await c.post("/api/auth/refresh")).status_code == 200
     text = caplog.text
-    for secret in ("adminpw", refresh, access):
+    for secret in ("AdminPass-2027!", refresh, access):
         assert secret and secret not in text
 
 
@@ -1128,11 +1191,16 @@ async def test_hub_is_not_an_oidc_provider(env):
 
 
 async def test_login_limiter_counts_only_the_name_itself(env):
+    from app.config import get_settings
+
+    cfg = get_settings().cfg.security
+    cfg.login_account_limit = 3
+    cfg.login_ip_limit = 100
     async with env["client"]() as c:
         for _ in range(3):
             assert (await c.post("/api/auth/login", json={"username": "anna", "password": "nope"})).status_code == 401
         # anna is throttled now, the administrator is not: three failures of one name never lock others out
-        r = await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        r = await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         assert r.status_code == 200, r.text
         r = await c.post("/api/auth/login", json={"username": "anna", "password": "nope"})
         assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
@@ -1149,7 +1217,7 @@ async def test_bootstrap_rejects_an_invalid_username(fresh_env):
         # "@bootstrap" is the limiter's reserved key: it must never become a real account
         r = await c.post(
             "/api/auth/bootstrap",
-            json={"token": "one-time-token", "username": "@bootstrap", "password": "boss-pass1"},
+            json={"token": "one-time-token", "username": "@bootstrap", "password": "BossPass-2027!1"},
         )
         assert r.status_code == 400, r.text
 
@@ -1161,12 +1229,12 @@ async def test_bootstrap_with_a_non_ascii_token_is_401_not_500(fresh_env, monkey
     config.get_settings.cache_clear()
     async with fresh_env["client"]() as c:
         r = await c.post(
-            "/api/auth/bootstrap", json={"token": "неверный", "username": "boss", "password": "boss-pass1"}
+            "/api/auth/bootstrap", json={"token": "неверный", "username": "boss", "password": "BossPass-2027!1"}
         )
         assert r.status_code == 401, r.text
         r = await c.post(
             "/api/auth/bootstrap",
-            json={"token": "одноразовый-токен", "username": "boss", "password": "boss-pass1"},
+            json={"token": "одноразовый-токен", "username": "boss", "password": "BossPass-2027!1"},
         )
         assert r.status_code == 200, r.text
 
@@ -1179,7 +1247,7 @@ async def test_unreadable_replacement_does_not_revoke_the_session(env):
     from app.security import hash_token
 
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         old = c.cookies.get("hm_refresh", path="/api/auth")
         assert (await c.post("/api/auth/refresh")).status_code == 200
         current = c.cookies.get("hm_refresh", path="/api/auth")
@@ -1205,7 +1273,7 @@ async def test_refresh_and_revoke_serialize_without_deadlock(env):
     from app.security import hash_token
 
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         refresh = c.cookies.get("hm_refresh", path="/api/auth")
         device = c.cookies.get("hm_device", path="/api/auth")
         assert refresh and device
@@ -1233,7 +1301,7 @@ async def test_sessions_hide_revoked_devices_and_report_the_last_use(env):
     async with env["client"]() as phone, env["client"]() as laptop:
         for c in (phone, laptop):
             assert (
-                await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+                await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
             ).status_code == 200
         before = (await phone.get("/api/auth/sessions")).json()["sessions"]
         # the fixture's admin client, the phone and the laptop
@@ -1265,7 +1333,7 @@ async def test_concurrent_refresh_rotates_once(env):
     from app.security import hash_token
 
     async with env["client"]() as c:
-        await c.post("/api/auth/login", json={"username": "admin", "password": "adminpw"})
+        await c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass-2027!"})
         refresh = c.cookies.get("hm_refresh", path="/api/auth")
         device = c.cookies.get("hm_device", path="/api/auth")
         assert refresh and device
@@ -1293,7 +1361,7 @@ async def test_bootstrap_attempts_are_limited(fresh_env):
     from app.db import session_scope
     from app.models import LoginAttempt, utcnow
 
-    body = {"username": "boss", "password": "boss-pass1"}
+    body = {"username": "boss", "password": "BossPass-2027!1"}
     async with fresh_env["client"]() as c:
         for _ in range(3):
             r = await c.post("/api/auth/bootstrap", json={**body, "token": "wrong"})
@@ -1341,7 +1409,8 @@ async def test_oidc_link_start_respects_the_password_gate(fresh_env):
     async with fresh_env["client"]() as c:
         assert (
             await c.post(
-                "/api/auth/bootstrap", json={"token": "one-time-token", "username": "boss", "password": "boss-pass1"}
+                "/api/auth/bootstrap",
+                json={"token": "one-time-token", "username": "boss", "password": "BossPass-2027!1"},
             )
         ).status_code == 200
         for mode in ("link", "login"):

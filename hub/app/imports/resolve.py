@@ -45,8 +45,8 @@ class Resolution:
     track: Track | None = None  # owned
 
 
-async def _remembered(s: AsyncSession, source: str, kind: str, external_id: str) -> SourceMap | None:
-    row = await s.get(SourceMap, (source, kind, external_id))
+async def _remembered(s: AsyncSession, source: str, kind: str, external_id: str, user_id: int = 0) -> SourceMap | None:
+    row = await s.get(SourceMap, (source, kind, external_id, user_id))
     if row is None:
         return None
     if row.match == "not_found" and (utcnow() - row.updated_at).days >= NOT_FOUND_TTL_DAYS:
@@ -54,14 +54,23 @@ async def _remembered(s: AsyncSession, source: str, kind: str, external_id: str)
     return row
 
 
-async def _remember(session: AsyncSession, source: str, kind: str, external_id: str, r: Resolution) -> None:
-    # The same song can be resolved concurrently from likes and a playlist (or two users).
+async def _remember(
+    session: AsyncSession, source: str, kind: str, external_id: str, r: Resolution, user_id: int = 0
+) -> None:
+    # Scoped by owning user: another user's import cannot poison the mapping.
     stmt = insert(SourceMap).values(
-        source=source, kind=kind, external_id=external_id, ref=r.ref, match=r.match, score=r.score, updated_at=utcnow()
+        source=source,
+        kind=kind,
+        external_id=external_id,
+        user_id=user_id,
+        ref=r.ref,
+        match=r.match,
+        score=r.score,
+        updated_at=utcnow(),
     )
     await session.execute(
         stmt.on_conflict_do_update(
-            index_elements=[SourceMap.source, SourceMap.kind, SourceMap.external_id],
+            index_elements=[SourceMap.source, SourceMap.kind, SourceMap.external_id, SourceMap.user_id],
             set_={name: getattr(stmt.excluded, name) for name in ("ref", "match", "score", "updated_at")},
         )
     )
@@ -118,23 +127,27 @@ async def catalog_track(raw: dict[str, Any]) -> Resolution:
     return Resolution("not_found", None, round(best[0][1].total, 3) if best else None)
 
 
-async def resolve_track(s: AsyncSession, source: str, external_id: str, raw: dict[str, Any]) -> Resolution:
+async def resolve_track(
+    s: AsyncSession, source: str, external_id: str, raw: dict[str, Any], user_id: int = 0
+) -> Resolution:
     lib = await _owned(s, raw)
-    known = await _remembered(s, source, "track", external_id)
+    known = await _remembered(s, source, "track", external_id, user_id)
     if lib is not None:
         return Resolution("owned", known.ref if known else None, 1.0, lib)
     if known is not None:
         r = Resolution(known.match, known.ref, known.score)
     else:
         r = await catalog_track(raw)
-        await _remember(s, source, "track", external_id, r)
+        await _remember(s, source, "track", external_id, r, user_id)
     if r.ref and (lib := await _owned(s, raw, r.ref)) is not None:
         return Resolution("owned", r.ref, 1.0, lib)
     return r
 
 
-async def resolve_album(s: AsyncSession, source: str, external_id: str, raw: dict[str, Any]) -> Resolution:
-    known = await _remembered(s, source, "album", external_id)
+async def resolve_album(
+    s: AsyncSession, source: str, external_id: str, raw: dict[str, Any], user_id: int = 0
+) -> Resolution:
+    known = await _remembered(s, source, "album", external_id, user_id)
     if known is not None:
         return Resolution(known.match, known.ref, known.score)
     cfg = get_settings().cfg.matching
@@ -152,12 +165,14 @@ async def resolve_album(s: AsyncSession, source: str, external_id: str, raw: dic
             verdict = VERDICT[classify_scores([x[0] for x in scored], cfg)]
             if verdict != "not_found":
                 r = Resolution(verdict, scored[0][1].ref, round(scored[0][0], 3))
-    await _remember(s, source, "album", external_id, r)
+    await _remember(s, source, "album", external_id, r, user_id)
     return r
 
 
-async def resolve_artist(s: AsyncSession, source: str, external_id: str, raw: dict[str, Any]) -> Resolution:
-    known = await _remembered(s, source, "artist", external_id)
+async def resolve_artist(
+    s: AsyncSession, source: str, external_id: str, raw: dict[str, Any], user_id: int = 0
+) -> Resolution:
+    known = await _remembered(s, source, "artist", external_id, user_id)
     if known is not None:
         return Resolution(known.match, known.ref, known.score)
     r = Resolution("not_found")
@@ -173,7 +188,7 @@ async def resolve_artist(s: AsyncSession, source: str, external_id: str, raw: di
             if (got.text and got.text == want.text) or (got.latin and got.latin == want.latin):
                 r = Resolution("exact", a.ref, 1.0)
                 break
-    await _remember(s, source, "artist", external_id, r)
+    await _remember(s, source, "artist", external_id, r, user_id)
     return r
 
 

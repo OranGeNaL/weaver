@@ -117,13 +117,52 @@ function openShareDb() {
 
 async function handleShare(req) {
   try {
+    const site = (req.headers.get('sec-fetch-site') || '').toLowerCase();
+    if (site && site !== 'same-origin' && site !== 'none') {
+      return new Response('Cross-site share rejected', { status: 403 });
+    }
+    const mode = (req.headers.get('sec-fetch-mode') || '').toLowerCase();
+    if (mode && mode !== 'navigate') {
+      return new Response('Non-navigation share rejected', { status: 403 });
+    }
+    const origin = req.headers.get('origin');
+    if (origin && origin !== self.location.origin) {
+      return new Response('Foreign origin rejected', { status: 403 });
+    }
+    const referer = req.headers.get('referer');
+    if (referer) {
+      try {
+        if (new URL(referer).origin !== self.location.origin) {
+          return new Response('Foreign referer rejected', { status: 403 });
+        }
+      } catch (e) {
+        return new Response('Bad referer', { status: 400 });
+      }
+    }
     const form = await req.formData();
     const files = form.getAll('files').filter((f) => f && typeof f === 'object' && 'size' in f && f.size > 0);
+    const title = String(form.get('title') || '');
+    const text = String(form.get('text') || '');
+    const url = String(form.get('url') || '');
+    const MAX_FILES = 15;
+    const MAX_BYTES = 200 * 1024 * 1024;
+    const MAX_TEXT = 10000;
+    if (files.length > MAX_FILES) {
+      return new Response('Too many files', { status: 413 });
+    }
+    const total = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+    if (total > MAX_BYTES) {
+      return new Response('Share payload too large', { status: 413 });
+    }
+    if (title.length > MAX_TEXT || text.length > MAX_TEXT || url.length > MAX_TEXT) {
+      return new Response('Share text too long', { status: 413 });
+    }
     const payload = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       files,
-      title: String(form.get('title') || ''),
-      text: String(form.get('text') || ''),
-      url: String(form.get('url') || ''),
+      title,
+      text,
+      url,
       ts: Date.now(),
     };
     const db = await openShareDb();
@@ -134,10 +173,10 @@ async function handleShare(req) {
       tx.onerror = () => reject(tx.error);
     });
     db.close();
-    return Response.redirect('/#/share', 303);
+    return Response.redirect(`${self.location.origin}/#/share`, 303);
   } catch (e) {
     // Could not store locally: let the server-side fallback handle it next time.
-    return Response.redirect('/#/assistant', 303);
+    return Response.redirect(`${self.location.origin}/#/assistant`, 303);
   }
 }
 

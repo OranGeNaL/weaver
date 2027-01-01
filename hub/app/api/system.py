@@ -49,12 +49,49 @@ def web_build(static_dir: Path) -> str | None:
     return _build_cache[1]
 
 
-async def _storage_status() -> dict:
-    try:
-        return await asyncio.wait_for(storage.status(), timeout=5)
-    except Exception as e:
-        log.warning("storage health: %r", e)
-        return {"backend": get_settings().storage_backend, "available": False}
+_storage_cache: tuple[float, dict] | None = None
+_storage_lock: asyncio.Lock | None = None
+_storage_last: dict = {"available": False}
+
+
+def _storage_lock_obj() -> asyncio.Lock:
+    global _storage_lock
+    if _storage_lock is None:
+        _storage_lock = asyncio.Lock()
+    return _storage_lock
+
+
+def reset_storage_health_cache() -> None:
+    global _storage_cache, _storage_last
+    _storage_cache = None
+    _storage_last = {"available": False}
+
+
+async def _storage_status(*, fresh: bool = False) -> dict:
+    global _storage_cache, _storage_last
+    import time
+
+    from app.config import get_settings as app_settings
+
+    ttl = app_settings().cfg.security.healthz_cache_s
+    now = time.monotonic()
+    if not fresh and _storage_cache is not None and now - _storage_cache[0] < ttl:
+        return dict(_storage_cache[1])
+    if not fresh and _storage_lock_obj().locked():
+        # single-flight: return the last known value instead of starting another network call
+        return dict(_storage_cache[1] if _storage_cache is not None else _storage_last)
+    async with _storage_lock_obj():
+        now = time.monotonic()
+        if not fresh and _storage_cache is not None and now - _storage_cache[0] < ttl:
+            return dict(_storage_cache[1])
+        try:
+            result = await asyncio.wait_for(storage.status(), timeout=5)
+        except Exception as e:
+            log.warning("storage health: %r", e)
+            result = {"backend": app_settings().storage_backend, "available": False}
+        _storage_cache = (time.monotonic(), result)
+        _storage_last = result
+        return dict(result)
 
 
 async def _library_bytes() -> int:
@@ -71,10 +108,21 @@ async def _library_bytes() -> int:
 
 
 @router.get("/healthz", response_model=HealthOut)
-async def healthz():
-    # storage degradation is reported, never fatal: clients keep working with the rest of the Hub
+async def healthz(request: Request):
+    from app import rate_limits
     from app.library.reconcile import last_result
 
+    if request is not None:
+        from app.config import get_settings as app_settings
+
+        cfg = app_settings().cfg.security
+        await rate_limits.enforce(
+            f"healthz:{rate_limits.request_client_ip(request)}",
+            cfg.healthz_limit,
+            cfg.healthz_window_s,
+            detail="Слишком много запросов /healthz. Попробуйте позже.",
+        )
+    # storage degradation is reported, never fatal: clients keep working with the rest of the Hub
     return HealthOut(
         ok=True,
         storage=await _storage_status(),
@@ -96,7 +144,7 @@ async def health(user: User = Depends(admin_user)):
         except Exception as e:
             providers["hitmoz_domain"] = {"ok": False, "error": repr(e)}
     providers["search"] = await smoke_test_providers()
-    status = await _storage_status()
+    status = await _storage_status(fresh=True)
     status["library_bytes"] = await _library_bytes()
     from app.library.reconcile import last_result
 
@@ -111,11 +159,24 @@ async def health(user: User = Depends(admin_user)):
 
 @router.get("/api/system/soulseek", response_model=SoulseekStatusOut)
 async def soulseek_status(search: bool = False, user: User = Depends(admin_user)):
+    from fastapi import HTTPException
+
+    if search:
+        raise HTTPException(400, "Тестовый поиск выполняется через POST /api/system/soulseek/search")
     provider = svc.providers.get("soulseek")
     out = SoulseekStatusOut(state="disabled")
     if isinstance(provider, SoulseekProvider):
         out.state = cast(SoulseekState, await provider.health(force=True))
-        if search and out.state == "ready":
+    return out
+
+
+@router.post("/api/system/soulseek/search", response_model=SoulseekStatusOut)
+async def soulseek_search(user: User = Depends(admin_user)):
+    provider = svc.providers.get("soulseek")
+    out = SoulseekStatusOut(state="disabled")
+    if isinstance(provider, SoulseekProvider):
+        out.state = cast(SoulseekState, await provider.health(force=True))
+        if out.state == "ready":
             try:
                 out.search_matches = await asyncio.wait_for(provider.probe_search(), 8)
             except (ProviderError, TimeoutError):

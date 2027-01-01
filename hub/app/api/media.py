@@ -29,22 +29,44 @@ def _authorized(request: Request) -> bool:
     header = request.headers.get("authorization", "")
     if not expected or not header.lower().startswith("bearer "):
         return False
-    return hmac.compare_digest(header[7:].strip(), expected)
+    return hmac.compare_digest(header[7:].strip().encode("utf-8"), expected.encode("utf-8"))
+
+
+class InvalidRange(Exception):
+    pass
 
 
 def _parse_range(header: str | None, size: int) -> tuple[int, int | None, bool]:
     if not header or not header.startswith("bytes="):
         return 0, None, False
-    first, _, last = header[len("bytes=") :].split(",", 1)[0].partition("-")
+    spec = header[len("bytes=") :].split(",", 1)[0].strip()
+    first, sep, last = spec.partition("-")
+    if not sep:
+        raise InvalidRange()
     try:
         if not first:
-            n = int(last or 0)
-            return max(0, size - n), size - 1, True
+            if not last:
+                raise InvalidRange()
+            n = int(last)
+            if n <= 0:
+                raise InvalidRange()
+            if size <= 0:
+                raise InvalidRange()
+            start = max(0, size - n)
+            return start, size - 1, True
         start = int(first)
-        end = int(last) if last else size - 1
-    except ValueError:
-        return 0, None, False
-    return start, min(end, size - 1), True
+        if start < 0 or start >= size:
+            raise InvalidRange()
+        if last:
+            end = int(last)
+            if end < start:
+                raise InvalidRange()
+            end = min(end, size - 1)
+        else:
+            end = size - 1
+    except ValueError as e:
+        raise InvalidRange() from e
+    return start, end, True
 
 
 @router.get("/blob/{sha256}")
@@ -71,9 +93,20 @@ async def blob(
     if hit is not None:
         return FileResponse(hit, media_type=media_type, headers=headers)
 
-    start, end, partial = _parse_range(request.headers.get("range"), row.size)
+    try:
+        start, end, partial = _parse_range(request.headers.get("range"), row.size)
+    except InvalidRange:
+        return StreamingResponse(
+            iter(()),
+            status_code=416,
+            headers={**headers, "content-range": f"bytes */{row.size}", "content-length": "0"},
+        )
     if start >= row.size:
-        return StreamingResponse(iter(()), status_code=416, headers={**headers, "content-range": f"bytes */{row.size}"})
+        return StreamingResponse(
+            iter(()),
+            status_code=416,
+            headers={**headers, "content-range": f"bytes */{row.size}", "content-length": "0"},
+        )
     fill = asyncio.create_task(cache().ensure(backend(), row.sha256, expected_size=row.size))
     fill.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
     h = {

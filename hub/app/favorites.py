@@ -309,32 +309,26 @@ async def snapshot(session: AsyncSession, user_id: int, now: datetime | None = N
 
 
 async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: Iterable[str] = ()) -> FavoriteSubject:
+    """Finds or creates the exact subject; never merges/deletes other subjects or stores user target_data."""
     typ = target.target_type
     keys = aliases(target) | set(extra_aliases)
-    # Usually one indexed hit; JSON aliases also retain replaced ids of a merged subject.
     subjects = list((await s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == typ))).scalars())
     matches = [x for x in subjects if keys.intersection(x.aliases or [])]
-    data: dict[str, Any] = {}
-    for x in matches:
-        keys.update(x.aliases or [])
-        data.update(x.data or {})
-    data = subject_data({**data, **(target.target_data or {})})
     if matches:
+        matches.sort(key=lambda x: (x.ref not in {target.ref} and x.uid not in {target.uid}, x.id or 0))
         row = matches[0]
-        for other in matches[1:]:
-            row.ref, row.uid = row.ref or other.ref, row.uid or other.uid
-            await s.delete(other)
     else:
-        row = FavoriteSubject(target_type=typ, canonical_key=min(keys), aliases=[], data={})
+        row = FavoriteSubject(
+            target_type=typ, canonical_key=min(keys) if keys else f"uid:{uuid.uuid4()}", aliases=[], data={}
+        )
         s.add(row)
-    if target.ref and (not row.ref or target.ref.startswith("dz:") or row.ref.startswith("file:")):
+    if target.ref and (not row.ref or target.ref.startswith("dz:") or target.ref.startswith("file:")):
         row.ref = target.ref
-    # A snapshot can still contain an old replaced song: observing that alias alone
-    # must not move the canonical library id back from the verified replacement.
     if target.uid:
         if not row.uid or target.ref or extra_aliases:
             row.uid = target.uid
-    row.aliases, row.data, row.enriched_at = sorted(keys), data, utcnow()
+    row.aliases = sorted(set(row.aliases or []) | keys)
+    row.enriched_at = utcnow()
     await s.flush()
     return row
 
