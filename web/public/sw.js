@@ -117,27 +117,48 @@ function openShareDb() {
 
 async function handleShare(req) {
   try {
-    const site = (req.headers.get('sec-fetch-site') || '').toLowerCase();
-    if (site && site !== 'same-origin' && site !== 'none') {
+    const site = (req.headers.get('sec-fetch-site') || '').trim().toLowerCase();
+    const mode = (req.headers.get('sec-fetch-mode') || '').trim().toLowerCase();
+    const origin = req.headers.get('origin');
+    const originValue = origin === null ? null : origin.trim().toLowerCase();
+    const expectedOrigin = self.location.origin.toLowerCase();
+    const referer = req.headers.get('referer');
+
+    if (site === 'cross-site') {
       return new Response('Cross-site share rejected', { status: 403 });
     }
-    const mode = (req.headers.get('sec-fetch-mode') || '').toLowerCase();
     if (mode && mode !== 'navigate') {
       return new Response('Non-navigation share rejected', { status: 403 });
     }
-    const origin = req.headers.get('origin');
-    if (origin && origin !== self.location.origin) {
+    if (originValue !== null && originValue !== 'null' && originValue !== expectedOrigin) {
       return new Response('Foreign origin rejected', { status: 403 });
     }
-    const referer = req.headers.get('referer');
+    let refererOrigin = null;
     if (referer) {
       try {
-        if (new URL(referer).origin !== self.location.origin) {
-          return new Response('Foreign referer rejected', { status: 403 });
-        }
+        refererOrigin = new URL(referer).origin.toLowerCase();
       } catch (e) {
         return new Response('Bad referer', { status: 400 });
       }
+      if (refererOrigin !== expectedOrigin) {
+        return new Response('Foreign referer rejected', { status: 403 });
+      }
+    }
+
+    // Android's Web Share Target may send an opaque `Origin: null`; a browser same-origin share can omit Origin.
+    // Require a positive same-origin signal and fail closed when no provenance header is present at all.
+    const sameOriginSignal =
+      site === 'same-origin' || originValue === expectedOrigin || refererOrigin === expectedOrigin;
+    if (originValue === 'null') {
+      if (!sameOriginSignal) {
+        return new Response('Null origin without same-origin signal rejected', { status: 403 });
+      }
+    } else if (originValue === null) {
+      if (!sameOriginSignal && site !== 'same-site') {
+        return new Response('Share origin missing', { status: 403 });
+      }
+    } else if (!sameOriginSignal) {
+      return new Response('Share verification failed', { status: 403 });
     }
     const form = await req.formData();
     const files = form.getAll('files').filter((f) => f && typeof f === 'object' && 'size' in f && f.size > 0);

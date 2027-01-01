@@ -63,12 +63,47 @@ function loadSw() {
     clients: { claim: async () => undefined },
   };
 
-  const run = new Function('self', 'caches', 'fetch', swSource) as (
+  const shareWrites: Array<{ key: string; value: unknown }> = [];
+  const indexedDB = {
+    open: () => {
+      const request: {
+        result?: { createObjectStore: () => void; transaction: () => unknown; close: () => void };
+        onupgradeneeded?: () => void;
+        onsuccess?: () => void;
+        onerror?: () => void;
+      } = {};
+      queueMicrotask(() => {
+        const db = {
+          createObjectStore: () => undefined,
+          close: () => undefined,
+          transaction: () => {
+            const tx: { oncomplete?: () => void; onerror?: () => void; objectStore: () => unknown } = {
+              objectStore: () => ({
+                put: (value: unknown, key: string) => {
+                  shareWrites.push({ key, value });
+                  queueMicrotask(() => tx.oncomplete?.());
+                  return {};
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+        request.result = db;
+        request.onupgradeneeded?.();
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+
+  const run = new Function('self', 'caches', 'fetch', 'indexedDB', swSource) as (
     swSelf: typeof self,
     swCaches: typeof caches,
     swFetch: typeof fetchMock,
+    swIndexedDB: typeof indexedDB,
   ) => void;
-  run(self, caches, fetchMock);
+  run(self, caches, fetchMock, indexedDB);
 
   async function navigate(url: string): Promise<Response | undefined> {
     let responded: Response | Promise<Response> | undefined;
@@ -100,6 +135,7 @@ function loadSw() {
     listeners,
     stores,
     fetchCalls,
+    shareWrites,
     navigate,
     share,
     setOffline: (value: boolean) => {
@@ -147,21 +183,44 @@ describe('PWA service worker', () => {
     );
   });
 
-  it('rejects cross-site share-target requests', async () => {
+  it('rejects cross-site and unverifiable share-target requests', async () => {
     const sw = loadSw();
-    const form = new FormData();
-    form.set('title', 'hi');
-    const res = await sw.share({ 'sec-fetch-site': 'cross-site' }, form);
-    expect(res?.status).toBe(403);
-    expect(sw.stores.size).toBe(0);
+    const makeForm = () => {
+      const form = new FormData();
+      form.set('title', 'hi');
+      return form;
+    };
+    expect((await sw.share({ 'sec-fetch-site': 'cross-site' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ 'sec-fetch-site': 'cross-site', origin: 'https://hub.test' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ origin: 'https://evil.test' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ referer: 'https://evil.test/page' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({}, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ origin: 'null' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ origin: 'null', 'sec-fetch-site': 'same-site' }, makeForm()))?.status).toBe(403);
+    expect(sw.shareWrites).toEqual([]);
   });
 
-  it('accepts same-origin share-target requests and rejects oversized payloads', async () => {
+  it('accepts same-origin share-target requests (including Android opaque Origin) and rejects oversized payloads', async () => {
     const sw = loadSw();
     const form = new FormData();
     form.set('title', 'same');
     const res = await sw.share({ 'sec-fetch-site': 'same-origin', origin: 'https://hub.test' }, form);
     expect(res?.status).toBe(303);
+    expect(sw.shareWrites.length).toBe(1);
+
+    const android = new FormData();
+    android.set('title', 'android');
+    const androidRes = await sw.share({ 'sec-fetch-site': 'same-origin', origin: 'null' }, android);
+    expect(androidRes?.status).toBe(303);
+    expect(sw.shareWrites.length).toBe(2);
+
+    const refererForm = new FormData();
+    refererForm.set('title', 'referer');
+    expect((await sw.share({ referer: 'https://hub.test/share' }, refererForm))?.status).toBe(303);
+    const sameSiteForm = new FormData();
+    sameSiteForm.set('title', 'same-site');
+    expect((await sw.share({ 'sec-fetch-site': 'same-site' }, sameSiteForm))?.status).toBe(303);
+
     const big = new FormData();
     big.set('title', 'x'.repeat(20000));
     const rejected = await sw.share({ 'sec-fetch-site': 'same-origin' }, big);
