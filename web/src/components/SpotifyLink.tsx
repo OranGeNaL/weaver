@@ -1,10 +1,18 @@
 import { useState } from 'react';
 import { api, withQuery } from '../api/client';
-import type { SpotifyLinkOut, SpotifyLinkTrackOut } from '../api/types';
+import type { SpotifyLinkOut } from '../api/types';
 import { startDownload } from '../lib/actions';
 import { fmtDuration } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { navigate } from '../lib/router';
+import {
+  SPOTIFY_DOWNLOAD_LIMIT,
+  spotifyDownloadPayload,
+  spotifySearchQuery,
+  spotifySlicedNotice,
+  spotifyTracks,
+  spotifyTruncatedNotice,
+} from '../lib/spotifyLink';
 import { Button, Cover, ErrorState, ExplicitBadge, Notice, SectionTitle, SkeletonRows, cx } from './ui';
 
 const KIND_LABEL: Record<SpotifyLinkOut['kind'], string> = {
@@ -12,16 +20,6 @@ const KIND_LABEL: Record<SpotifyLinkOut['kind'], string> = {
   album: 'Альбом',
   playlist: 'Плейлист',
 };
-
-function downloadItem(t: SpotifyLinkTrackOut, album?: string | null) {
-  return {
-    artist: t.artist,
-    title: t.title,
-    duration_s: t.duration_s ?? undefined,
-    explicit: t.explicit,
-    ...(t.album || album ? { album: t.album ?? album ?? undefined } : {}),
-  };
-}
 
 /** Special search result for a pasted public Spotify link: metadata + download buttons (no audio/preview). */
 export function SpotifyLinkResult({ url }: { url: string }) {
@@ -34,12 +32,11 @@ export function SpotifyLinkResult({ url }: { url: string }) {
   if (!data) return null;
 
   const artistLine = data.artists.join(', ');
-  const totalSeconds = data.tracks.reduce((n, t) => n + (t.duration_s ?? 0), 0);
-  const tracks = data.kind === 'track' && !data.tracks.length
-    ? [{ artist: artistLine, title: data.title, duration_s: null, explicit: data.explicit ?? false, spotify_uri: null }]
-    : data.tracks;
-  const albumTitle = data.kind === 'album' ? data.title : null;
-  const items = tracks.map((t) => downloadItem(t, albumTitle));
+  const tracks = spotifyTracks(data);
+  const totalSeconds = tracks.reduce((n, t) => n + (t.duration_s ?? 0), 0);
+  const { items, total, sliced } = spotifyDownloadPayload(data);
+  const truncatedNotice = spotifyTruncatedNotice(data, tracks.length);
+  const searchQuery = spotifySearchQuery(data);
 
   const run = async (key: string, body: Parameters<typeof startDownload>[0]) => {
     setBusy(key);
@@ -49,12 +46,6 @@ export function SpotifyLinkResult({ url }: { url: string }) {
       setBusy(null);
     }
   };
-
-  const searchQuery = data.kind === 'track'
-    ? [data.artists[0] ?? artistLine, data.title].filter(Boolean).join(' ').trim()
-    : data.kind === 'album'
-      ? [data.artists[0] ?? artistLine, data.title].filter(Boolean).join(' ').trim()
-      : data.title.trim();
 
   return (
     <div className="pb-6">
@@ -73,11 +64,10 @@ export function SpotifyLinkResult({ url }: { url: string }) {
         </div>
       </section>
 
-      {data.truncated && (
-        <div className="px-4 pt-3">
-          <Notice kind="info">
-            Spotify отдал не все треки: доступно {tracks.length} из {data.track_count}. Список в публичной странице ограничен.
-          </Notice>
+      {(truncatedNotice || sliced) && (
+        <div className="space-y-2 px-4 pt-3">
+          {truncatedNotice && <Notice kind="info">{truncatedNotice}</Notice>}
+          {sliced && <Notice kind="info">{spotifySlicedNotice(total, SPOTIFY_DOWNLOAD_LIMIT)}</Notice>}
         </div>
       )}
 

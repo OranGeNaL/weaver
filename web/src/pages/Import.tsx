@@ -14,6 +14,7 @@ import { canPlayAll, playHubItems, type HubItem } from '../lib/player';
 import { Link, navigate } from '../lib/router';
 import { copyText } from '../lib/share';
 import { attempt, confirmDialog, toast } from '../lib/ui';
+import { IMPORT_ACTIVE, canSyncSpotifyImport, initialPicked, reconcilePicked, syncDiffNotice } from '../lib/importSync';
 
 /** «Перенести музыку»: Yandex Music collections and Spotify account-data exports.
  * Economy (the default): playlists and ♥ at once from what the library has, the
@@ -28,7 +29,7 @@ const KIND_ICON: Record<ImportCollectionOut['kind'], IconName> = {
   dislikes: 'x',
 };
 
-const ACTIVE = ['auth', 'fetching', 'running'];
+const ACTIVE: readonly string[] = IMPORT_ACTIVE;
 
 function statusLine(imp: ImportOut): string {
   const st = imp.stats;
@@ -183,6 +184,46 @@ export function ImportPage({ id }: { id: number }) {
       ) : (
         <Progress imp={imp} onChange={(r) => res.setData(r)} />
       )}
+      {imp && canSyncSpotifyImport(imp) && (
+        <SpotifySyncBlock imp={imp} onChange={(r) => res.setData(r)} />
+      )}
+    </div>
+  );
+}
+
+function SpotifySyncBlock({ imp, onChange }: { imp: ImportOut; onChange: (r: ImportOut) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const file = useRef<HTMLInputElement>(null);
+  const sync = async (files: File[]) => {
+    if (!files.length) return;
+    setBusy(true);
+    const r = await attempt(() => api.importSpotifySync(imp.id, files));
+    setBusy(false);
+    if (r) {
+      onChange(r.import);
+      setNotice(syncDiffNotice(r));
+    }
+  };
+  return (
+    <div className="space-y-2 px-4 pb-6 pt-4">
+      <input
+        ref={file}
+        type="file"
+        accept=".json,application/json"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          void sync(files);
+        }}
+      />
+      <Button block icon="refresh" busy={busy} disabled={busy}
+        onClick={() => file.current?.click()}>
+        Обновить экспорт
+      </Button>
+      {notice && <Notice kind="info">{notice}</Notice>}
     </div>
   );
 }
@@ -230,7 +271,16 @@ function AuthStep({ imp }: { imp: ImportOut }) {
 }
 
 function Preview({ imp, onStarted }: { imp: ImportOut; onStarted: (r: ImportOut) => void }) {
-  const [picked, setPicked] = useState<Set<number>>(() => new Set(imp.collections.filter((c) => c.selected && c.kind !== 'dislikes').map((c) => c.id)));
+  const [picked, setPicked] = useState<Set<number>>(() => initialPicked(imp.collections));
+  const knownCollections = useRef(new Set(imp.collections.map((c) => c.id)));
+  useEffect(() => {
+    // After «Обновить экспорт» new selected collections join picked and disappeared ones leave it.
+    setPicked((prev) => {
+      const next = reconcilePicked(prev, imp.collections, knownCollections.current);
+      knownCollections.current = next.known;
+      return next.picked;
+    });
+  }, [imp.collections]);
   const [mode, setMode] = useState<ImportMode>('economy');
   const [albums, setAlbums] = useState(false);
   const [keep, setKeep] = useState(false);
@@ -344,20 +394,7 @@ function ModeCard({ on, onClick, title, badge, children }: { on: boolean; onClic
 function Progress({ imp, onChange }: { imp: ImportOut; onChange: (r: ImportOut) => void }) {
   const st = imp.stats;
   const [busy, setBusy] = useState<string | null>(null);
-  const [syncNotice, setSyncNotice] = useState<string>();
-  const spotifySyncFile = useRef<HTMLInputElement>(null);
   const matched = st.tracks - st.pending;
-  const spotifyFileImport = imp.source === 'spotify' && imp.method === 'file' && !ACTIVE.includes(imp.status);
-  const syncSpotify = async (files: File[]) => {
-    if (!files.length) return;
-    setBusy('spotify-sync');
-    const r = await attempt(() => api.importSpotifySync(imp.id, files));
-    setBusy(null);
-    if (r) {
-      onChange(r.import);
-      setSyncNotice(`Экспорт обновлён. Добавлено: ${r.added}, удалено: ${r.removed}, без изменений: ${r.unchanged}`);
-    }
-  };
   const run = async (key: string, fn: () => Promise<ImportOut | void>, ok?: string) => {
     setBusy(key);
     const r = await attempt(fn, ok);
@@ -419,28 +456,6 @@ function Progress({ imp, onChange }: { imp: ImportOut; onChange: (r: ImportOut) 
           </li>
         ))}
       </ul>
-
-      {spotifyFileImport && (
-        <div className="space-y-2 px-4 pt-4">
-          <input
-            ref={spotifySyncFile}
-            type="file"
-            accept=".json,application/json"
-            multiple
-            hidden
-            onChange={(event) => {
-              const files = Array.from(event.currentTarget.files ?? []);
-              event.currentTarget.value = '';
-              void syncSpotify(files);
-            }}
-          />
-          <Button block icon="refresh" busy={busy === 'spotify-sync'} disabled={!!busy}
-            onClick={() => spotifySyncFile.current?.click()}>
-            Обновить экспорт
-          </Button>
-          {syncNotice && <Notice kind="info">{syncNotice}</Notice>}
-        </div>
-      )}
 
       <div className="space-y-2 px-4 pt-4">
         {imp.mode === 'economy' && st.waiting > 0 && (
