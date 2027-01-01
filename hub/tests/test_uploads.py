@@ -68,6 +68,26 @@ def commit_payload(uploads: list[dict], *, playlist_id: str | None = None, order
     }
 
 
+async def staged_paths(uploads: list[dict]) -> list[Path]:
+    from app.config import get_settings
+    from app.db import session_scope
+    from app.models import Upload
+
+    async with session_scope() as s:
+        paths = []
+        for u in uploads:
+            row = await s.get(Upload, u["id"])
+            assert row is not None
+            paths.append(get_settings().staging_dir / row.staging_path)
+        return paths
+
+
+async def assert_staged_files_intact(uploads: list[dict], tmp_path: Path) -> None:
+    for n, path in enumerate(await staged_paths(uploads)):
+        assert path.is_file(), path
+        assert path.read_bytes() == (tmp_path / f"song{n}.wav").read_bytes()
+
+
 async def test_commit_with_playlist_adds_tracks_in_request_order(api, tmp_path):
     created = await api.post("/api/playlists", json={"name": "Мои загрузки"})
     assert created.status_code == 200, created.text
@@ -83,12 +103,49 @@ async def test_commit_with_playlist_adds_tracks_in_request_order(api, tmp_path):
     assert await playlist_titles(api, playlist_uid) == ["Трек 2", "Трек 0", "Трек 1"]
 
 
-async def test_commit_without_playlist_leaves_playlists_alone(api, tmp_path):
+@pytest.mark.parametrize("mode", ["absent", "null"])
+async def test_commit_without_playlist_leaves_existing_playlist_alone(api, tmp_path, mode):
+    created = await api.post("/api/playlists", json={"name": "Существующий"})
+    playlist_uid = created.json()["id"]
+    first = await upload(api, tmp_path, 1)
+    r = await api.post(
+        "/api/uploads/commit",
+        data={"payload": json.dumps(commit_payload(first, playlist_id=playlist_uid))},
+    )
+    assert r.status_code == 200, r.text
+    assert await playlist_titles(api, playlist_uid) == ["Трек 0"]
+
     uploads = await upload(api, tmp_path, 1)
-    r = await api.post("/api/uploads/commit", data={"payload": json.dumps(commit_payload(uploads))})
+    payload = commit_payload(uploads)
+    if mode == "absent":
+        del payload["playlist_id"]
+    else:
+        payload["playlist_id"] = None
+    r = await api.post("/api/uploads/commit", data={"payload": json.dumps(payload)})
     assert r.status_code == 200, r.text
     assert r.json()["imported"] == 1
-    assert (await api.get("/api/playlists")).json() == []
+    assert await playlist_titles(api, playlist_uid) == ["Трек 0"]
+    assert [p["id"] for p in (await api.get("/api/playlists")).json()] == [playlist_uid]
+
+
+async def test_commit_with_empty_playlist_id_is_treated_as_not_given(api, tmp_path):
+    created = await api.post("/api/playlists", json={"name": "Существующий"})
+    playlist_uid = created.json()["id"]
+    first = await upload(api, tmp_path, 1)
+    r = await api.post(
+        "/api/uploads/commit",
+        data={"payload": json.dumps(commit_payload(first, playlist_id=playlist_uid))},
+    )
+    assert r.status_code == 200, r.text
+
+    uploads = await upload(api, tmp_path, 1)
+    payload = commit_payload(uploads, playlist_id="")
+    payload["tracks"][0]["title"] = "Новый трек"
+    r = await api.post("/api/uploads/commit", data={"payload": json.dumps(payload)})
+    assert r.status_code == 200, r.text
+    assert r.json()["imported"] == 1
+    assert await playlist_titles(api, playlist_uid) == ["Трек 0"]
+    assert [p["id"] for p in (await api.get("/api/playlists")).json()] == [playlist_uid]
 
 
 async def test_commit_with_unknown_playlist_keeps_the_uploads(api, tmp_path):
@@ -101,6 +158,7 @@ async def test_commit_with_unknown_playlist_keeps_the_uploads(api, tmp_path):
     # nothing was imported: the files are still staged and can be committed again
     staged = (await api.get("/api/uploads?status=uploaded")).json()
     assert sorted(u["id"] for u in staged) == sorted(u["id"] for u in uploads)
+    await assert_staged_files_intact(uploads, tmp_path)
     assert (await api.get("/api/library/albums")).json() == []
 
 
@@ -122,6 +180,8 @@ async def test_commit_with_foreign_playlist_is_not_owned(api, tmp_path):
     assert r.status_code == 404
     assert r.json()["detail"] == "Плейлист не найден"
     assert [u["id"] for u in (await api.get("/api/uploads?status=uploaded")).json()] == [uploads[0]["id"]]
+    await assert_staged_files_intact(uploads, tmp_path)
+    assert (await api.get("/api/library/albums")).json() == []
 
 
 async def test_commit_adds_only_the_imported_tracks_of_the_request(api, tmp_path):
@@ -131,11 +191,11 @@ async def test_commit_adds_only_the_imported_tracks_of_the_request(api, tmp_path
 
     created = await api.post("/api/playlists", json={"name": "Мои загрузки"})
     playlist_uid = created.json()["id"]
-    uploads = await upload(api, tmp_path, 2)
+    uploads = await upload(api, tmp_path, 3)
 
-    # a staging file lost after the upload: this track fails, the other one still imports and goes to the playlist
+    # the middle staging file is lost after the upload: it fails, the other two still import in request order
     async with session_scope() as s:
-        lost = await s.get(Upload, uploads[0]["id"])
+        lost = await s.get(Upload, uploads[1]["id"])
         assert lost is not None
         (get_settings().staging_dir / lost.staging_path).unlink()
 
@@ -143,5 +203,5 @@ async def test_commit_adds_only_the_imported_tracks_of_the_request(api, tmp_path
         "/api/uploads/commit", data={"payload": json.dumps(commit_payload(uploads, playlist_id=playlist_uid))}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["imported"] == 1
-    assert await playlist_titles(api, playlist_uid) == ["Трек 1"]
+    assert r.json()["imported"] == 2
+    assert await playlist_titles(api, playlist_uid) == ["Трек 0", "Трек 2"]

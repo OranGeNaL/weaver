@@ -164,11 +164,11 @@ async def commit(
 
     playlist: Playlist | None = None
     if body.playlist_id:
-        playlist = await playlists_lib.get_owned(s, user.id, body.playlist_id)
+        # owner check and row lock in one statement, before any import: a concurrent delete waits for this
+        # transaction, and a playlist already gone yields None here instead of failing add_tracks after import
+        playlist = await playlists_lib.get_owned(s, user.id, body.playlist_id, with_for_update=True)
         if playlist is None:
             raise HTTPException(404, "Плейлист не найден")
-        # the row stays until this transaction ends: a concurrent delete can't fail the commit after the import
-        await playlists_lib.lock(s, playlist.id)
 
     if body.album.mode == "existing":
         album = await s.get(Album, body.album.album_id or 0)

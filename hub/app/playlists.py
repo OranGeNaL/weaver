@@ -55,10 +55,11 @@ async def list_for_user(s: AsyncSession, user_id: int) -> list[tuple[Playlist, i
     return [(p, int(count), int(duration or 0)) for p, count, duration in rows]
 
 
-async def get_owned(s: AsyncSession, user_id: int, uid: str) -> Playlist | None:
-    return (
-        await s.execute(select(Playlist).where(Playlist.uid == uid, Playlist.owner_id == user_id))
-    ).scalar_one_or_none()
+async def get_owned(s: AsyncSession, user_id: int, uid: str, *, with_for_update: bool = False) -> Playlist | None:
+    stmt = select(Playlist).where(Playlist.uid == uid, Playlist.owner_id == user_id)
+    if with_for_update:
+        stmt = stmt.with_for_update()
+    return (await s.execute(stmt)).scalar_one_or_none()
 
 
 async def get_by_uid(s: AsyncSession, uid: str) -> Playlist | None:
@@ -66,7 +67,10 @@ async def get_by_uid(s: AsyncSession, uid: str) -> Playlist | None:
 
 
 async def lock(s: AsyncSession, playlist_id: int) -> None:
-    """Serializes inserts/removals of one playlist (a row lock held until the transaction ends)."""
+    """Serializes inserts/removals of one playlist (a row lock held until the transaction ends).
+
+    It does not prove the row exists: an empty SELECT ... FOR UPDATE returns no rows. Use
+    `get_owned(..., with_for_update=True)` when the caller needs both the ownership check and the lock."""
     await s.execute(select(Playlist.id).where(Playlist.id == playlist_id).with_for_update())
 
 
