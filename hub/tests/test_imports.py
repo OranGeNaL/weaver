@@ -611,3 +611,172 @@ async def test_dislikes_of_the_service_become_the_users_dislikes(env):
     assert (rows["Город золотой"]["ref"], rows["Город золотой"]["source"]) == ("lib:uid-gorod", "yandex_import")
     assert await jobs("download_item") == []  # still never downloaded nor ♥
     assert (await c.get("/api/starred")).json()["track_uids"] == []
+
+
+# --- Spotify export refresh (POST /api/imports/{id}/spotify) ----------------------------------------------
+
+
+def _sp_track(raw: dict, key: str) -> dict:
+    return {"track": {"artistName": raw["artist"], "trackName": raw["title"], "uri": f"spotify:track:{key}"}}
+
+
+def _sp_playlist_file(name: str, entries: list[tuple[dict, str]]) -> str:
+    import json
+
+    return json.dumps({"playlists": [{"name": name, "items": [_sp_track(raw, key) for raw, key in entries]}]})
+
+
+def _sp_library_file(entries: list[tuple[dict, str]]) -> str:
+    import json
+
+    return json.dumps(
+        {
+            "tracks": [
+                {"artist": raw["artist"], "trackName": raw["title"], "uri": f"spotify:track:{key}"}
+                for raw, key in entries
+            ]
+        }
+    )
+
+
+async def _sync_spotify(
+    c: httpx.AsyncClient,
+    imp_id: int,
+    playlist: tuple[str, list[tuple[dict, str]]] | None,
+    library: list[tuple[dict, str]] | None,
+):
+    files = []
+    if playlist is not None:
+        files.append(("files", ("Playlist1.json", _sp_playlist_file(*playlist), "application/json")))
+    if library is not None:
+        files.append(("files", ("YourLibrary.json", _sp_library_file(library), "application/json")))
+    return await c.post(f"/api/imports/{imp_id}/spotify", files=files)
+
+
+def test_spotify_playlist_external_ids_are_stable() -> None:
+    from app.imports.sources import spotify
+
+    f1 = _sp_playlist_file("First", [(OSEN, "AB1")]).encode()
+    f2 = _sp_playlist_file("Second", [(GOROD, "AB2")]).encode()
+
+    def ids(files: list[bytes]) -> dict[str, str]:
+        snap = spotify.parse(files)
+        return {c.title: c.external_id for c in snap.collections if c.kind == "playlist"}
+
+    only_first = ids([f1])
+    both = ids([f1, f2])
+    reordered = ids([f2, f1])
+    second_only = ids([f2])
+    assert only_first["First"] == both["First"] == reordered["First"]
+    assert both["Second"] == reordered["Second"] == second_only["Second"]
+
+    dup = spotify.parse([f1, _sp_playlist_file("First", [(GOROD, "AB2")]).encode()])
+    pls = [c for c in dup.collections if c.kind == "playlist"]
+    assert len(pls) == 1 and len(pls[0].items) == 2
+
+
+async def test_spotify_export_sync_preview_started_diff_and_playlist_removal(env):
+    c = env["client"]
+    files = [
+        (
+            "files",
+            ("Playlist1.json", _sp_playlist_file("Spotify mix", [(OSEN, "AB1"), (GOROD, "AB2")]), "application/json"),
+        ),
+        ("files", ("YourLibrary.json", _sp_library_file([(GOROD, "AB2")]), "application/json")),
+    ]
+    r = await c.post("/api/imports/spotify", files=files)
+    assert r.status_code == 200, r.text
+    imp = r.json()
+    assert imp["status"] == "preview"
+    r = await c.post(
+        f"/api/imports/{imp['id']}/start",
+        json={"collection_ids": [x["id"] for x in imp["collections"]], "mode": "economy"},
+    )
+    assert r.status_code == 200, r.text
+    await run_imports()
+    after = (await c.get(f"/api/imports/{imp['id']}")).json()
+    assert after["status"] == "done"
+    pl = next(x for x in after["collections"] if x["kind"] == "playlist")
+    pl_uid = pl["playlist_uid"]
+    assert await local_playlist(pl_uid) == [UID_B, UID_A]
+    assert UID_A in await liked_refs()
+
+    # New export: OSEN left the playlist and likes, KROVI appeared in the playlist.
+    r = await _sync_spotify(c, imp["id"], ("Spotify mix", [(GOROD, "AB2"), (KROVI, "AB3")]), [])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) >= {"import", "added", "removed", "unchanged"}
+    assert body["import"]["status"] == "running"
+    assert (body["added"], body["removed"]) == (1, 2)
+    assert next(x for x in body["import"]["collections"] if x["kind"] == "playlist")["playlist_uid"] == pl_uid
+    await run_imports()
+    after = (await c.get(f"/api/imports/{imp['id']}")).json()
+    assert after["status"] == "done"
+    assert next(x for x in after["collections"] if x["kind"] == "playlist")["playlist_uid"] == pl_uid
+    assert await local_playlist(pl_uid) == [UID_A]  # OSEN removed, KROVI not downloaded in economy
+    assert UID_A in await liked_refs()  # disappeared like is not unstarred
+    likes_coll = next(x for x in after["collections"] if x["kind"] == "likes")
+    likes_rows = await items(c, after, collection_id=likes_coll["id"])
+    assert likes_rows and all(x["status"] == "skipped" for x in likes_rows)
+
+    # Same export again: no diff, no duplicates.
+    r = await _sync_spotify(c, imp["id"], ("Spotify mix", [(GOROD, "AB2"), (KROVI, "AB3")]), [])
+    assert r.status_code == 200, r.text
+    b2 = r.json()
+    assert (b2["added"], b2["removed"]) == (0, 0)
+    await run_imports()
+    assert await local_playlist(pl_uid) == [UID_A]
+
+    # OSEN and the liked GOROD come back: removed rows become pending again.
+    r = await _sync_spotify(c, imp["id"], ("Spotify mix", [(OSEN, "AB1"), (GOROD, "AB2")]), [(GOROD, "AB2")])
+    assert r.status_code == 200, r.text
+    b3 = r.json()
+    assert b3["added"] == 0 and b3["removed"] == 1  # KROVI left
+    await run_imports()
+    assert await local_playlist(pl_uid) == [UID_B, UID_A]
+    after = (await c.get(f"/api/imports/{imp['id']}")).json()
+    likes_coll = next(x for x in after["collections"] if x["kind"] == "likes")
+    assert all(x["status"] != "skipped" for x in await items(c, after, collection_id=likes_coll["id"]))
+
+    # The whole playlist disappears from the export: collection and playlist_uid stay, Hub playlist is emptied.
+    r = await _sync_spotify(c, imp["id"], None, [(GOROD, "AB2")])
+    assert r.status_code == 200, r.text
+    b4 = r.json()
+    assert b4["removed"] >= 2
+    assert next(x for x in b4["import"]["collections"] if x["kind"] == "playlist")["playlist_uid"] == pl_uid
+    await run_imports()
+    after = (await c.get(f"/api/imports/{imp['id']}")).json()
+    assert after["status"] == "done"
+    pl_after = next(x for x in after["collections"] if x["kind"] == "playlist")
+    assert pl_after["playlist_uid"] == pl_uid and pl_after["selected"] is True
+    assert await local_playlist(pl_uid) == []
+    assert UID_A in await liked_refs()
+
+
+async def test_spotify_sync_preview_stays_preview_and_active_yandex_rejected(env):
+    c = env["client"]
+    files = [
+        ("files", ("Playlist1.json", _sp_playlist_file("Mix", [(OSEN, "AB1")]), "application/json")),
+    ]
+    r = await c.post("/api/imports/spotify", files=files)
+    imp = r.json()
+    assert imp["status"] == "preview"
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(OSEN, "AB1"), (GOROD, "AB2")]), None)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["import"]["status"] == "preview" and body["added"] == 1
+    assert body["import"]["started_at"] is None
+
+    # A running import cannot be refreshed.
+    r = await c.post(
+        f"/api/imports/{imp['id']}/start",
+        json={"collection_ids": [x["id"] for x in body["import"]["collections"]], "mode": "economy"},
+    )
+    assert r.status_code == 200, r.text
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(OSEN, "AB1")]), None)
+    assert r.status_code == 409
+
+    # A Yandex import is not a Spotify export.
+    yandex = await prepared(c)
+    r = await _sync_spotify(c, yandex["id"], ("Mix", [(OSEN, "AB1")]), None)
+    assert r.status_code == 409

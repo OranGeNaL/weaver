@@ -348,17 +348,30 @@ async def fetch_snapshot(imp: Import) -> Snapshot:
     return await asyncio.to_thread(yandex.fetch, token, login)
 
 
-async def store_snapshot(s: AsyncSession, imp: Import, snap: Snapshot) -> int:
+async def store_snapshot(
+    s: AsyncSession,
+    imp: Import,
+    snap: Snapshot,
+    *,
+    remove_missing_collections: bool = False,
+    diff: dict[str, int] | None = None,
+) -> int:
     """Collections and items of the snapshot; a repeated fetch (sync) keeps what it had, adds what is new, follows
     the new order and drops what left the service. Returns the number of new rows."""
     if snap.account and imp.method != "profile":
         imp.account = snap.account
+    if diff is not None:
+        diff.setdefault("added", 0)
+        diff.setdefault("removed", 0)
+        diff.setdefault("unchanged", 0)
     colls = {
         c.external_id: c
         for c in (await s.execute(select(ImportCollection).where(ImportCollection.import_id == imp.id))).scalars()
     }
+    seen_colls: set[str] = set()
     fresh = 0
     for pos, sc in enumerate(snap.collections):
+        seen_colls.add(sc.external_id)
         coll = colls.get(sc.external_id)
         if coll is None:
             coll = ImportCollection(
@@ -389,6 +402,8 @@ async def store_snapshot(s: AsyncSession, imp: Import, snap: Snapshot) -> int:
                 )
                 s.add(it)
                 fresh += 1
+                if diff is not None:
+                    diff["added"] += 1
                 if sc.kind in ("likes", "playlist", "dislikes"):
                     lib = await find_existing(
                         s,
@@ -400,10 +415,32 @@ async def store_snapshot(s: AsyncSession, imp: Import, snap: Snapshot) -> int:
                         it.match, it.track_id, it.score = "owned", lib.id, 1.0
             elif it.status == "skipped" and (it.raw_json or {}).get("removed"):
                 it.status, it.raw_json = "pending", si.raw
+                if diff is not None:
+                    diff["unchanged"] += 1
+            else:
+                if it.status != "skipped" and diff is not None:
+                    diff["unchanged"] += 1
+                it.raw_json = si.raw
             it.position = ipos
         for ext, it in old.items():
-            if ext not in seen and it.status != "skipped":
+            if ext in seen:
+                continue
+            already_removed = it.status == "skipped" and bool((it.raw_json or {}).get("removed"))
+            if not already_removed:
                 it.status, it.raw_json = "skipped", {**(it.raw_json or {}), "removed": True}
+                if diff is not None:
+                    diff["removed"] += 1
+    if remove_missing_collections:
+        for external_id, coll in colls.items():
+            if external_id in seen_colls:
+                continue
+            old_items = (await s.execute(select(ImportItem).where(ImportItem.collection_id == coll.id))).scalars()
+            for it in old_items:
+                already_removed = it.status == "skipped" and bool((it.raw_json or {}).get("removed"))
+                if not already_removed:
+                    it.status, it.raw_json = "skipped", {**(it.raw_json or {}), "removed": True}
+                    if diff is not None:
+                        diff["removed"] += 1
     await s.flush()
     return fresh
 

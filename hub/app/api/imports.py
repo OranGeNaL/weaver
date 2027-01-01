@@ -6,7 +6,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.schemas import ImportIn, ImportItemsOut, ImportOut, ImportPickOut, ImportStartIn
+from app.api.schemas import (
+    ImportIn,
+    ImportItemsOut,
+    ImportOut,
+    ImportPickOut,
+    ImportStartIn,
+    SpotifyImportSyncOut,
+)
 from app.auth import current_user
 from app.db import get_session
 from app.imports import apply, core
@@ -46,31 +53,92 @@ async def create(
     return out
 
 
-@router.post("/spotify", response_model=ImportOut)
-async def import_spotify(
-    files: list[UploadFile] = File(),
-    user: User = Depends(current_user),
-    s: AsyncSession = Depends(get_session, scope="function"),
-):
+async def _read_spotify_payloads(files: list[UploadFile]) -> list[bytes]:
     if not 1 <= len(files) <= spotify.MAX_FILES:
         raise HTTPException(400, f"Выберите от 1 до {spotify.MAX_FILES} файлов JSON")
     remaining = spotify.MAX_BYTES
-    payloads = []
+    payloads: list[bytes] = []
     for file in files:
         data = await file.read(remaining + 1)
         remaining -= len(data)
         if remaining < 0:
             raise HTTPException(413, "Файлы JSON превышают 8 МБ")
         payloads.append(data)
+    return payloads
+
+
+async def _parse_spotify_payloads(files: list[UploadFile]):
+    payloads = await _read_spotify_payloads(files)
     try:
-        snapshot = spotify.parse(payloads)
+        return spotify.parse(payloads)
     except SourceError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.post("/spotify", response_model=ImportOut)
+async def import_spotify(
+    files: list[UploadFile] = File(),
+    user: User = Depends(current_user),
+    s: AsyncSession = Depends(get_session, scope="function"),
+):
+    snapshot = await _parse_spotify_payloads(files)
     imp = Import(user_id=user.id, source="spotify", method="file", status="preview")
     s.add(imp)
     await s.flush()
     await core.store_snapshot(s, imp, snapshot)
     return await core.import_out(s, imp)
+
+
+@router.post("/{import_id}/spotify", response_model=SpotifyImportSyncOut)
+async def import_spotify_sync(
+    import_id: int,
+    files: list[UploadFile] = File(),
+    user: User = Depends(current_user),
+    s: AsyncSession = Depends(get_session, scope="function"),
+):
+    """Refresh an existing Spotify file import from a new export: diff, keep playlist uids/mappings/likes."""
+    imp = await _own(s, user, import_id)
+    if imp.status in core.ACTIVE:
+        raise HTTPException(409, "Импорт ещё идёт")
+    if imp.source != "spotify" or imp.method != "file":
+        raise HTTPException(409, "Обновить экспорт можно только у переноса Spotify")
+    snapshot = await _parse_spotify_payloads(files)
+    # lock the import row: a parallel refresh serializes and sees the latest status
+    locked = (
+        await s.execute(
+            select(Import)
+            .where(Import.id == import_id, Import.user_id == user.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if locked is None:
+        raise HTTPException(404, "Импорт не найден")
+    if locked.status in core.ACTIVE:
+        raise HTTPException(409, "Импорт ещё идёт")
+    if locked.source != "spotify" or locked.method != "file":
+        raise HTTPException(409, "Обновить экспорт можно только у переноса Spotify")
+    diff = {"added": 0, "removed": 0, "unchanged": 0}
+    await core.store_snapshot(s, locked, snapshot, remove_missing_collections=True, diff=diff)
+    locked.error = None
+    if locked.started_at is None:
+        locked.status = "preview"
+    else:
+        locked.status, locked.finished_at = "running", None
+        await enqueue(s, "import_resolve", {"import_id": locked.id}, priority=PRIORITY_IMPORT)
+    await s.flush()
+    out = await core.import_out(s, locked)
+    await s.commit()
+    notify()
+    core.publish(locked)
+    return SpotifyImportSyncOut.model_validate(
+        {
+            "import": out.model_dump(by_alias=True),
+            "added": diff["added"],
+            "removed": diff["removed"],
+            "unchanged": diff["unchanged"],
+        }
+    )
 
 
 @router.get("/{import_id}", response_model=ImportOut)

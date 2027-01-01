@@ -57,7 +57,7 @@ def _unique(items: Iterable[SnapItem | None]) -> list[SnapItem]:
 
 
 def parse(files: list[bytes]) -> Snapshot:
-    playlists: list[SnapCollection] = []
+    playlists: dict[str, SnapCollection] = {}
     likes: list[SnapItem] = []
     albums: list[SnapItem] = []
     artists: list[SnapItem] = []
@@ -76,14 +76,20 @@ def parse(files: list[bytes]) -> Snapshot:
                 _track(item["track"]) for item in _rows(row.get("items")) if isinstance(item.get("track"), dict)
             )
             if items:
-                key = hashlib.sha256(f"{len(playlists)}:{title}".encode()).hexdigest()[:24]
-                playlists.append(SnapCollection("playlist", f"playlist:{key}", title, items))
+                # stable across reordering/adding/removing playlists; same-title entries collapse into one
+                key = hashlib.sha256(f"playlist:{title}".encode()).hexdigest()[:24]
+                external_id = f"playlist:{key}"
+                existing = playlists.get(external_id)
+                if existing is None:
+                    playlists[external_id] = SnapCollection("playlist", external_id, title, items)
+                else:
+                    existing.items = _unique([*existing.items, *items])
         likes.extend(_unique(_track(row) for row in _rows(data.get("tracks"))))
         albums.extend(_unique(_saved(row, "album") for row in _rows(data.get("albums"))))
         artists.extend(_unique(_saved(row, "artist") for row in _rows(data.get("artists"))))
     collections = [
         SnapCollection("likes", "likes", "Понравившиеся в Spotify", _unique(likes)),
-        *playlists,
+        *playlists.values(),
         SnapCollection("albums", "albums", "Сохранённые альбомы", _unique(albums)),
         SnapCollection("artists", "artists", "Любимые исполнители", _unique(artists)),
     ]
