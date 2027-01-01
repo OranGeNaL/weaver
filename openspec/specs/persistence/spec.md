@@ -125,14 +125,16 @@ Hub SHALL ежедневно создавать логический бэкап 
 
 ### Requirement: Допустимые значения перечислимых полей
 
-Hub SHALL ограничивать на уровне Postgres значения перечислимых текстовых колонок первого набора — `imports.source`,
-`imports.method`, `imports.mode`, `import_collections.kind`, `albums.release_type`, `mix_settings.mode`, `mixes.mode`,
-`wave_sessions.mode` — то есть полей, на которые опираются Literal-типы API и домена. Наборы MUST совпадать с
-соответствующими Literal; изменение набора MUST сопровождаться Alembic-миграцией. Ограничения MUST иметь имена
-`ck_<таблица>_<колонка>` и MAY допускать `NULL` для nullable-полей.
+Hub SHALL ограничивать на уровне Postgres значения перечислимых текстовых колонок, на которые опираются
+Literal-типы API и домена: `imports.source`, `imports.method`, `imports.mode`, `import_collections.kind`,
+`albums.release_type`, `mix_settings.mode`, `mixes.mode`, `wave_sessions.mode`,
+`favorite_subjects.target_type`. Наборы MUST совпадать с соответствующими Literal; изменение набора MUST
+сопровождаться Alembic-миграцией. Ограничения MUST иметь имена `ck_<таблица>_<колонка>` и MAY допускать
+`NULL` для nullable-полей.
 
-Другие касты "БД → Literal" вне этого перечня (например `favorite_subjects.target_type`) остаются
-на соглашении: их ограничение — отдельный change.
+Набор `CheckConstraint` в моделях и набор ограничений в схеме БД MUST совпадать: имя и выражение каждого
+ограничения из `models.__table_args__` существуют в БД после `alembic upgrade head`, и ни одно `ck_*`
+ограничение БД не отсутствует в моделях. Расхождение MUST обнаруживаться тестом, а не только `alembic check`.
 
 #### Scenario: Допустимое значение
 - **WHEN** приложение записывает значение из набора
@@ -152,3 +154,7 @@ Hub SHALL ограничивать на уровне Postgres значения �
 - **WHEN** выполняется тест паритета
 - **THEN** каждое значение соответствующего Literal принимается БД
 - **AND** заведомо чужое значение отвергается
+
+#### Scenario: Расхождение модели и миграции
+- **WHEN** `CheckConstraint` объявлен в модели, но не создан миграцией (или наоборот)
+- **THEN** тест паритета моделей и миграций падает и называет таблицу и имя ограничения

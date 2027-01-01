@@ -27,4 +27,26 @@
 - [x] 5.1 `cd hub && uv run pyright` (`include: ["app", "tests"]`) → 0 ошибок, 0 подавлений в `app/**`. Проверка: вывод команды.
 - [x] 5.2 `uv run ruff check` и `uv run ruff format --check` → без ошибок. Проверка: вывод команд.
 - [x] 5.3 `TEST_DATABASE_URL=... uv run pytest -q -n 4` на тестовом Postgres → зелёный; число `passed`/`skipped` совпадает с baseline 1.2 (кроме тестов, добавленных этим change'ем). Проверка: вывод команды и сравнение с 1.2.
-- [ ] 5.4 Прогнать `council-validate` по change'у (два прохода read-only советников) и приложить меморандум с вердиктом; блокеры исправить до отметки задач выполненными.
+- [x] 5.4 Прогнать `council-validate` по change'у (два прохода read-only советников) и приложить меморандум с вердиктом; блокеры исправить до отметки задач выполненными.
+
+## Меморандум council-validate
+
+**Вопрос и scope:** корректно ли `td-typing-app` (параметризация `CatalogAlbum[TTrack]`, `AlbumOut(CatalogAlbum[TrackOut])`, гейт «0 подавлений в app/**») готов к архивации.
+
+**Вердикт: PASS** (после исправления блокера).
+
+**Круг 1 (2 советника, read-only):** один — PASS с P2; второй — FIX-FIRST: в `hub/app/**` оставалось 18 `# type: ignore` в 12 файлах, которые pyright чтит (при `enableTypeIgnoreComments=false` — 13 ошибок), а `test_type_suppressions.py` ловил только `# pyright:`. Оба советника подтвердили корректность параметризации, контрактного теста формы ответа/OpenAPI и отсутствие изменений логики.
+
+**Решение владельца:** исправить в рамках этого change'а, не выносить в отдельный: гейт без `type: ignore` бессмыслен. Worker `eb1be0d` снял все 18 подавлений настоящим сужением типов (`get_args`, `isinstance`, guard'ы, `mix_mode`, `Protocol.fetch`), расширил детектор на `# type: ignore`, `# pyright: ignore`, `<rule>=false|none`, добавил self-тесты детектора, обновил tasks.md/design.md (в т.ч. на PEP 695-синтаксис).
+
+**Re-check (независимый советник):** PASS. Подтвердил отсутствие подавлений в `app/**`, пустой allowlist, 8+4 self-теста детектора, отсутствие новых `Any`/`cast`/`getattr`; отметил как неблокирующие: `parse_text_request(text, None)` теперь даёт `LLMError` вместо `AttributeError`, `probe` не принимает экзотические `__float__`, `mix_mode` получил fallback для невалидных значений.
+
+**Отклонено/понижено:** «нет снимка OpenAPI до/после» — структурный тест проверяет поля и `$ref TrackOut`; P2. «Bare `CatalogAlbum(` в `deezer.py:102`» — типизируется выводом, P2.
+
+**Решения владельца:** принять P2 (снимок OpenAPI-файла и замена bare-конструктора — по желанию в будущем); gate считает подавлениями и `type: ignore`.
+
+**Доказательства:** `pyright` → 0 errors/0 warnings (и 0 ошибок `app/**` с `enableTypeIgnoreComments=false`); `ruff check`/`format --check` → чисто; полный `pytest -q -n 4` на master → 1206 passed, 74 skipped (после всех fix-коммитов; на момент change'а 1174+12 новых). Задачи 5.4 отмечена. Task ids: pass 1 — `task_04ce00c1980b`, `task_34e840dbedac`; re-check — `task_ee7b54469a7d`; fix — `task_e087ad617a29` (`eb1be0d`).
+
+**Уверенность:** высокая (diff + re-check + полный прогон). Изменило бы решение: найденное ослабление типов или изменение поведения API.
+
+**Ростер:** oracle + reviewer (pass 1), независимый re-check после фикса; фолбэков не было.
