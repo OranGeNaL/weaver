@@ -17,11 +17,6 @@ Hub SHALL поддерживать PWA в браузере и PWA внутри A
 - **THEN** PWA передаёт очередь или волну нативному плееру
 - **AND** страничный плеер не играет одновременно
 
-#### Scenario: Старый Android-мост
-- **WHEN** PWA открыта в старом Android-приложении с объектом `HomeMusicAndroid` или User-Agent `HomeMusicAndroid/<version>`
-- **THEN** Hub и PWA не обязаны определять embedded-режим по старому имени
-- **AND** legacy-алиас не поддерживается
-
 #### Scenario: iOS
 - **WHEN** клиент не является PWA, Android WebView или Android-приложением
 - **THEN** Hub не обещает отдельный iOS-контракт
