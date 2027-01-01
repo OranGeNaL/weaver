@@ -10,6 +10,13 @@ type Phase = { kind: 'working'; text: string } | { kind: 'empty' } | { kind: 'er
 
 // Guards against double processing (StrictMode effects, re-renders).
 let running: Promise<void> | null = null;
+let generation = 0;
+
+/** Drops the in-flight shared payload processing and any pending draft on logout/401/account switch. */
+export function resetShare(): void {
+  generation += 1;
+  running = null;
+}
 
 /**
  * Android "Share" → Weaver. The service worker stored the shared payload in IndexedDB and redirected here:
@@ -20,6 +27,8 @@ export function SharePage() {
 
   useEffect(() => {
     if (running) return;
+    const g = generation;
+    const stale = () => g !== generation;
     running = (async () => {
       let payload;
       try {
@@ -27,6 +36,7 @@ export function SharePage() {
       } catch {
         payload = null;
       }
+      if (stale()) return;
       if (!payload) {
         setPhase({ kind: 'empty' });
         return;
@@ -34,10 +44,11 @@ export function SharePage() {
       // ignore stale payloads older than 10 minutes and clear them
       if (!payload.ts || Date.now() - payload.ts > 10 * 60 * 1000) {
         await clearShare().catch(() => undefined);
-        setPhase({ kind: 'empty' });
+        if (!stale()) setPhase({ kind: 'empty' });
         return;
       }
       await clearShare().catch(() => undefined);
+      if (stale()) return;
 
       const images = payload.files.filter((f) => f.type.startsWith('image/'));
       const audio = payload.files.filter((f) => !f.type.startsWith('image/') && isAudioFile(f));
@@ -58,7 +69,7 @@ export function SharePage() {
       }
       setPhase({ kind: 'error', text: 'Этот тип файлов не поддерживается. Поделитесь скриншотом, аудиофайлом или ссылкой.' });
     })().finally(() => {
-      running = null;
+      if (g === generation) running = null;
     });
   }, []);
 

@@ -1,3 +1,4 @@
+import { invalidateCache } from '../api/client';
 
 /** Clears all per-user client state on logout, 401 and account switches. */
 export function clearShareDb(): Promise<void> {
@@ -10,7 +11,7 @@ export function clearShareDb(): Promise<void> {
       const req = indexedDB.deleteDatabase('weaver-share');
       req.onsuccess = () => resolve();
       req.onerror = () => resolve();
-      req.onblocked = () => resolve();
+      // onblocked means another context still holds the database: wait for success/error instead of pretending done.
     } catch {
       resolve();
     }
@@ -32,17 +33,14 @@ function purgeStorage(storage: Storage | undefined, prefixes: string[], exact: s
   }
 }
 
-export function resetAccountState(): void {
-  if (typeof window !== 'undefined') {
-    void import('./stars').then((m) => m.resetStars()).catch(() => undefined);
-    void import('./dislikes').then((m) => m.resetDislikes()).catch(() => undefined);
-    try {
-      void import('../pages/AssistantChat').then((m) => m.resetAssistant());
-    } catch {
-      /* ignore */
-    }
-  }
-  void clearShareDb();
+/** Full awaited cleanup of per-account modules, chat/draft, IDB, storage keys and the GET cache. */
+export async function resetAccountState(): Promise<void> {
+  await Promise.all([
+    import('./stars').then((m) => m.resetStars()).catch(() => undefined),
+    import('./dislikes').then((m) => m.resetDislikes()).catch(() => undefined),
+    import('../pages/AssistantChat').then((m) => m.resetAssistant()).catch(() => undefined),
+    import('../pages/Share').then((m) => m.resetShare()).catch(() => undefined),
+  ]);
   purgeStorage(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, ['hm.chat.current'], ['hm.chat.current']);
   purgeStorage(
     typeof localStorage !== 'undefined' ? localStorage : undefined,
@@ -52,15 +50,14 @@ export function resetAccountState(): void {
   purgeStorage(
     typeof sessionStorage !== 'undefined' ? sessionStorage : undefined,
     ['hm-play-event:', 'hm-open-play:', 'hm-listen-session:', 'hm-wave-session:'],
-    ['hm-listening-device'],
+    ['hm-listening-device', 'hm-listening-tab'],
   );
+  invalidateCache();
+  await clearShareDb();
 }
 
-export function resetAssistantState(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    void import('../pages/AssistantChat').then((m) => m.resetAssistant());
-  } catch {
-    /* ignore */
-  }
+export function resetAssistantState(): Promise<void> {
+  return import('../pages/AssistantChat')
+    .then((m) => m.resetAssistant())
+    .catch(() => undefined);
 }

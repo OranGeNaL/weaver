@@ -14,7 +14,7 @@ beforeEach(() => {
   vi.stubGlobal('sessionStorage', new MemoryStorage());
 });
 
-import { resetAccountState } from './accountScope';
+import { clearShareDb, resetAccountState } from './accountScope';
 
 describe('accountScope', () => {
   beforeEach(() => {
@@ -22,7 +22,7 @@ describe('accountScope', () => {
     sessionStorage.clear();
   });
 
-  it('clears per-account localStorage and sessionStorage keys', () => {
+  it('clears per-account localStorage and sessionStorage keys', async () => {
     localStorage.setItem('hm-play-event:1', 'x');
     localStorage.setItem('hm-open-play:tab', 'x');
     localStorage.setItem('hm-listen-session:x', 'x');
@@ -30,7 +30,7 @@ describe('accountScope', () => {
     localStorage.setItem('hm-wave-session:x', 'x');
     localStorage.setItem('hm-listen-volume', '0.5');
     sessionStorage.setItem('hm.chat.current', '5');
-    resetAccountState();
+    await resetAccountState();
     expect(localStorage.getItem('hm-play-event:1')).toBeNull();
     expect(localStorage.getItem('hm-open-play:tab')).toBeNull();
     expect(localStorage.getItem('hm-listen-session:x')).toBeNull();
@@ -40,9 +40,33 @@ describe('accountScope', () => {
     expect(localStorage.getItem('hm-listen-volume')).toBe('0.5');
   });
 
-  it('does not throw without indexedDB', () => {
+  it('does not throw without indexedDB', async () => {
     vi.stubGlobal('indexedDB', undefined);
-    expect(() => resetAccountState()).not.toThrow();
+    await expect(resetAccountState()).resolves.toBeUndefined();
     vi.unstubAllGlobals();
   });
+
+  it('waits for a blocked IndexedDB delete instead of resolving early', async () => {
+    let request: { onsuccess?: () => void; onerror?: () => void; onblocked?: () => void } | undefined;
+    vi.stubGlobal('indexedDB', {
+      deleteDatabase: (name: string) => {
+        expect(name).toBe('weaver-share');
+        request = {};
+        return request;
+      },
+    });
+    let settled = false;
+    const deleting = clearShareDb().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    request?.onblocked?.();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    request?.onsuccess?.();
+    await deleting;
+    expect(settled).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
 });

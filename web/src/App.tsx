@@ -133,18 +133,28 @@ export function App() {
   const prevAccountId = useRef<number | null>(null);
   useEffect(() => {
     const account = me?.id ?? null;
-    if (prevAccountId.current !== null && prevAccountId.current !== account) resetAccountState();
-    prevAccountId.current = account;
-    setAssistantOwner(account);
-    setListeningAccount(account);
-    restoreListening(account);
-    restoreWave(account);
+    let cancelled = false;
+    const apply = async () => {
+      if (prevAccountId.current !== null && prevAccountId.current !== account) {
+        await resetAccountState();
+      }
+      if (cancelled) return;
+      prevAccountId.current = account;
+      setAssistantOwner(account);
+      setListeningAccount(account);
+      restoreListening(account);
+      restoreWave(account);
+    };
+    void apply();
+    return () => {
+      cancelled = true;
+    };
   }, [me]);
 
   useEffect(() => {
     const onUnauthorized = () => {
       invalidateCache();
-      resetAccountState();
+      void resetAccountState();
       setAssistantOwner(null);
       setMe(null);
     };
@@ -186,7 +196,7 @@ export function App() {
     }
     invalidateCache();
     stopListening();
-    resetAccountState();
+    await resetAccountState();
     setAssistantOwner(null);
     setMe(null);
     navigate(START, { replace: true });
