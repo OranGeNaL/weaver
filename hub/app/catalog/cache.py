@@ -53,13 +53,31 @@ async def cache_delete(key: str) -> None:
         await s.execute(delete(CatalogCache).where(CatalogCache.key == key))
 
 
-async def cached(key: str, ttl_s: int, producer: Callable[[], Awaitable[Any]]) -> Any:
-    """Return the cached JSON-able value or produce, store and return it. None results are not cached."""
+def _is_empty(value: Any, is_empty: Callable[[Any], bool] | None) -> bool:
+    return is_empty(value) if is_empty is not None else not value
+
+
+async def cached(
+    key: str,
+    ttl_s: int,
+    producer: Callable[[], Awaitable[Any]],
+    *,
+    cache_empty: bool = True,
+    is_empty: Callable[[Any], bool] | None = None,
+) -> Any:
+    """Return the cached JSON-able value or produce, store and return it. None results are not cached.
+
+    With `cache_empty=False` an empty result (by default falsy: `[]`/`{}`; or `is_empty(value)`) is not stored,
+    and a previously cached empty value is treated as a miss and evicted — this self-heals old poisoned entries.
+    Other callers keep the default `cache_empty=True` behaviour.
+    """
     hit = await cache_get(key)
     if hit is not None:
-        return hit
+        if cache_empty or not _is_empty(hit, is_empty):
+            return hit
+        await cache_delete(key)
     value = await producer()
-    if value is not None:
+    if value is not None and (cache_empty or not _is_empty(value, is_empty)):
         await cache_set(key, value, ttl_s)
     return value
 

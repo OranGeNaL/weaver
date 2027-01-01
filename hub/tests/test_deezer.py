@@ -280,3 +280,117 @@ async def test_second_call_is_served_from_cache(dz: DeezerClient, respx_mock: re
     finally:
         await other._client.aclose()
     assert album_routes["album"].call_count == 1
+
+
+async def test_empty_artist_page_parts_are_not_cached_and_refetch(dz: DeezerClient, monkeypatch: pytest.MonkeyPatch):
+    aid = 7478946
+    calls: list[str] = []
+    state = {"empty": True}
+
+    artist = {"id": aid, "name": "Melt Downer", "nb_album": 19}
+    track = {
+        "id": 9001,
+        "title": "Track",
+        "duration": 180,
+        "artist": {"id": aid, "name": "Melt Downer"},
+        "album": {"id": 8001, "title": "Album"},
+    }
+    album = {"id": 8001, "title": "Album", "record_type": "album", "release_date": "2025-01-01"}
+
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append(path)
+        if path == f"artist/{aid}":
+            return artist
+        if path == f"artist/{aid}/top":
+            return {"data": [] if state["empty"] else [track]}
+        if path == f"artist/{aid}/albums":
+            return {"data": [] if state["empty"] else [album]}
+        raise AssertionError(f"unexpected path {path}")
+
+    monkeypatch.setattr(dz, "_get", fake_get)
+
+    first = await dz.get_artist_page(aid)
+    assert first.artist.nb_albums == 19
+    assert first.top_tracks == [] and first.albums == []
+
+    state["empty"] = False
+    second = await dz.get_artist_page(aid)
+    assert [t.id for t in second.top_tracks] == ["9001"]
+    assert [a.id for a in second.albums] == ["8001"]
+    # empty top/albums were not cached, so they were refetched on the second page; the valid artist stayed cached
+    # (on the cold first page gather fetched the artist twice concurrently: directly and inside get_artist_albums)
+    assert calls.count(f"artist/{aid}") == 2
+    assert calls.count(f"artist/{aid}/top") == 2
+    assert calls.count(f"artist/{aid}/albums") == 2
+
+
+async def test_artist_with_zero_albums_is_not_cached(dz: DeezerClient, monkeypatch: pytest.MonkeyPatch):
+    aid = 7478947
+    calls = 0
+    albums_count = {"value": 0}
+
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"id": aid, "name": "Melt Downer", "nb_album": albums_count["value"]}
+
+    monkeypatch.setattr(dz, "_get", fake_get)
+
+    first = await dz.get_artist(aid)
+    assert first.nb_albums == 0
+    second = await dz.get_artist(aid)
+    assert calls == 2 and second.nb_albums == 0
+
+    albums_count["value"] = 19
+    third = await dz.get_artist(aid)
+    assert third.nb_albums == 19
+    # non-empty artist metadata is cached again
+    fourth = await dz.get_artist(aid)
+    assert calls == 3 and fourth.nb_albums == 19
+
+
+async def test_old_cached_empty_artist_entry_is_ignored_and_evicted(dz: DeezerClient, monkeypatch: pytest.MonkeyPatch):
+    from app.catalog.cache import cache_get, cache_set
+
+    aid = 7478948
+    key = f"dz:artist:{aid}"
+    await cache_set(
+        key,
+        {"ref": f"dz:{aid}", "source": "dz", "id": str(aid), "name": "Melt Downer", "nb_albums": 0},
+        604800,
+    )
+    assert await cache_get(key) is not None
+
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"id": aid, "name": "Melt Downer", "nb_album": 19}
+
+    monkeypatch.setattr(dz, "_get", fake_get)
+    artist = await dz.get_artist(aid)
+    assert artist.nb_albums == 19
+    entry = await cache_get(key)
+    assert entry is not None and entry["nb_albums"] == 19
+
+
+async def test_non_empty_artist_lists_are_still_cached(dz: DeezerClient, monkeypatch: pytest.MonkeyPatch):
+    aid = 7478949
+    calls: list[str] = []
+
+    async def fake_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        calls.append(path)
+        if path == f"artist/{aid}":
+            return {"id": aid, "name": "Melt Downer", "nb_album": 19}
+        if path == f"artist/{aid}/top":
+            return {"data": [{"id": 1, "title": "T", "artist": {"id": aid, "name": "Melt Downer"}}]}
+        if path == f"artist/{aid}/albums":
+            return {"data": [{"id": 2, "title": "A", "record_type": "album", "release_date": "2025-01-01"}]}
+        raise AssertionError(f"unexpected path {path}")
+
+    monkeypatch.setattr(dz, "_get", fake_get)
+
+    first = await dz.get_artist_page(aid)
+    second = await dz.get_artist_page(aid)
+    assert len(first.top_tracks) == 1 and len(first.albums) == 1
+    assert first == second
+    assert calls.count(f"artist/{aid}") == 2  # cold gather: direct + inside get_artist_albums, then cached
+    assert calls.count(f"artist/{aid}/top") == 1
+    assert calls.count(f"artist/{aid}/albums") == 1

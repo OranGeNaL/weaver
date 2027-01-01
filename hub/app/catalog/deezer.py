@@ -234,19 +234,34 @@ class DeezerClient:
             items.extend(page)
         return items
 
-    async def _cached_model(self, key: str, ttl_s: int, model: type[M], producer: Callable[[], Awaitable[M]]) -> M:
+    async def _cached_model(
+        self,
+        key: str,
+        ttl_s: int,
+        model: type[M],
+        producer: Callable[[], Awaitable[M]],
+        *,
+        cache_empty: bool = True,
+        is_empty: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> M:
         async def produce() -> dict[str, Any]:
             return (await producer()).model_dump(mode="json")
 
-        return model.model_validate(await cached(key, ttl_s, produce))
+        return model.model_validate(await cached(key, ttl_s, produce, cache_empty=cache_empty, is_empty=is_empty))
 
     async def _cached_list(
-        self, key: str, ttl_s: int, model: type[M], producer: Callable[[], Awaitable[list[M]]]
+        self,
+        key: str,
+        ttl_s: int,
+        model: type[M],
+        producer: Callable[[], Awaitable[list[M]]],
+        *,
+        cache_empty: bool = True,
     ) -> list[M]:
         async def produce() -> list[dict[str, Any]]:
             return [m.model_dump(mode="json") for m in await producer()]
 
-        return [model.model_validate(x) for x in await cached(key, ttl_s, produce)]
+        return [model.model_validate(x) for x in await cached(key, ttl_s, produce, cache_empty=cache_empty)]
 
     # --- search ----------------------------------------------------------------------------------------------
 
@@ -340,14 +355,26 @@ class DeezerClient:
         async def produce() -> CatalogArtist:
             return map_artist(await self._artist_raw(id_))
 
-        return await self._cached_model(f"dz:artist:{id_}", self.cfg.ttl_artist_s, CatalogArtist, produce)
+        # Deezer occasionally returns `nb_album: 0` (or omits it) on a live artist; caching that for a week hides
+        # every release. Empty artist metadata is never cached, and an old cached empty entry is refetched.
+        return await self._cached_model(
+            f"dz:artist:{id_}",
+            self.cfg.ttl_artist_s,
+            CatalogArtist,
+            produce,
+            cache_empty=False,
+            is_empty=lambda d: not d.get("nb_albums"),
+        )
 
     async def get_artist_top(self, id_: str | int, limit: int = 10) -> list[CatalogTrack]:
         async def produce() -> list[CatalogTrack]:
             data = await self._get(f"artist/{id_}/top", {"limit": limit})
             return [map_track(x) for x in data.get("data") or []]
 
-        return await self._cached_list(f"dz:artist_top:{id_}:{limit}", self.cfg.ttl_artist_s, CatalogTrack, produce)
+        # An empty top is usually a transient Deezer glitch/rate-limit without an error; never cache it for 7 days.
+        return await self._cached_list(
+            f"dz:artist_top:{id_}:{limit}", self.cfg.ttl_artist_s, CatalogTrack, produce, cache_empty=False
+        )
 
     async def get_artist_radio(self, id_: str | int) -> list[CatalogTrack]:
         """The artist's radio: ~50 tracks of the artist and similar ones (mixes)."""
@@ -384,8 +411,9 @@ class DeezerClient:
             art = {"id": artist.id, "name": artist.name}
             return dedupe_and_sort([map_album(x, art) for x in items])
 
+        # Same as top: an empty release list must not stick for the whole week; do not cache it at all.
         return await self._cached_list(
-            f"dz:artist_albums:{id_}", self.cfg.ttl_artist_s, CatalogAlbum[CatalogTrack], produce
+            f"dz:artist_albums:{id_}", self.cfg.ttl_artist_s, CatalogAlbum[CatalogTrack], produce, cache_empty=False
         )
 
     async def get_artist_page(self, id_: str | int) -> ArtistPage:
