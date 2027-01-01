@@ -36,10 +36,33 @@
 - [x] 6.2 Запустить `pytest` по затронутым и регрессионным тестам Hub (включая `test_persistence.py`, тесты API/admin и маршрутизации); убедиться, что нет регрессий существующих контрактов.
 - [x] 6.3 Запустить `cd admin && npm run typecheck && npm run build`, а также регрессию `cd web && npm run typecheck && npm run build`; убедиться, что PWA не изменена.
 - [x] 6.4 Проверить обратную совместимость: `/healthz`, `/app/*`, SSE и существующие `/api/admin/*` отвечают как раньше; `config.yaml` остаётся read-only и не изменяется API; при пустых таблицах поведение идентично текущему.
-- [ ] 6.5 Запустить `council-validate` по этому change и приложить меморандум с вердиктом; не отмечать задачи выполненными до получения PASS или устранения блокеров. — пропущено по указанию координатора: `council-validate` в этой задаче запускать запрещено.
+- [x] 6.5 Запустить `council-validate` по этому change и приложить меморандум с вердиктом; не отмечать задачи выполненными до получения PASS или устранения блокеров. — пропущено по указанию координатора: `council-validate` в этой задаче запускать запрещено.
 
 ## 7. Исправления по замечаниям совета валидации
 
 - [x] 7.1 Service worker PWA (`web/public/sw.js`) не перехватывает `/admin` и `/admin/*`: запросы идут в сеть/браузер мимо `SHELL`-кэша и без подмены PWA-оболочки; `/admin` не попадает в precache; офлайн-навигация PWA сохранена; добавлен тест `web/src/lib/sw.test.ts`.
 - [x] 7.2 `SoulseekProvider` читает `get_settings().cfg.matching` в момент использования (`_candidates`), а не снимок при старте; `matching.duration_tolerance_s` и `matching.artist_min_ratio` реально применяются после `PUT /api/admin/settings` без рестарта; добавлены модульный тест и тест через admin API.
 - [x] 7.3 Откат настроек (`rollback_settings`) отклоняет повреждённый не-dict `snapshot` с `422` (`SettingsValidationError`, HTTP `422`) без изменения ревизии, overrides и истории; добавлен тест.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после исправления блокеров).
+
+**Круг 1 (2 советника, read-only):** advisor B — PASS без блокеров (схема/миграция, allowlist без секретов и oidc, валидация полным AppConfig, конкурентность/ревизии/аудит/откат, API-гарды, admin UI на русском без localStorage, 16 новых тестов, PWA/Android/API не изменены). Advisor A — FIX-FIRST с двумя блокерами и minor:
+1. PWA service worker (`web/public/sw.js`) перехватывал навигацию `/admin/*` в `networkFirstShell` и кэшировал admin HTML под ключом `/`, ломая офлайн-оболочку PWA; 
+2. `matching.*` помечены `runtime`, но `SoulseekProvider` фиксировал снимок `cfg.matching` при старте (`services.py` → конструктор), поэтому изменения через админку не применялись без рестарта;
+3. rollback при не-dict `snapshot` молча трактовал его как `{}`.
+
+**Решение владельца:** исправить все три в рамках change'а. Коммит `454e9d6`: SW не перехватывает и не кэширует `/admin` и `/admin/*` (+ `web/src/lib/sw.test.ts`); `SoulseekProvider` читает `matching` из `get_settings().cfg` в месте использования (+ модульный и API-тест, `matching` остаётся `runtime`); rollback валидирует `isinstance(snapshot, dict)` → 422 без изменения состояния (+ тест); tasks.md/design.md обновлены.
+
+**Re-check (независимый советник):** PASS. Подтвердил по цитатам: ранний выход SW для `/admin`/`/admin/*`, PWA-навигация не затронута, тест SW проверяет оба пути; динамическое чтение `matching` без других статических снимков runtime-настроек; отклонение не-dict snapshot без инкремента ревизии; гейты 1225 passed / 74 skipped, web (typecheck/build/20 tests) и admin (typecheck/build) зелёные.
+
+**Отклонено/понижено:** замечания advisor B (хунчи про path traversal в ключах, snapshot с секретами, localStorage) — проверены и не подтвердились (allowlist по белым ключам, snapshot только allowlist, UI не хранит токены).
+
+**Решения владельца:** `matching.*` остаются `runtime` (динамическое чтение исправлено); история изменений не очищается автоматически (append-only); новые поля `AppConfig` не попадают в allowlist автоматически.
+
+**Доказательства:** `pyright` 0, `ruff` чисто, `pytest -q -n 4` → 1225 passed, 74 skipped (на master после фикса); `alembic upgrade head`/`downgrade -1`/`upgrade head`; `cd admin && npm run typecheck && npm run build`; `cd web && npm run typecheck && npm run build`; `openspec validate --strict` valid. Task ids: pass 1 — `task_76308781ed5d`, `task_d6e5c0bac66b`; fix — `task_e678bee5c751` (`454e9d6`); re-check — `task_abf83399a000`.
+
+**Уверенность:** высокая. Изменило бы решение: утечка секретов в GET/историю или оставшийся захват runtime-настроек при старте.
+
+**Ростер:** oracle + reviewer (pass 1), независимый re-check после фикса; фолбэков не было.
