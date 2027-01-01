@@ -1012,6 +1012,15 @@ async def run_chat(
 async def confirm_chat(s: AsyncSession, user: User, task: AssistantTask, token: str) -> dict[str, Any]:
     from app.library import editor
 
+    # Atomic consume: lock the task row, re-read the committed state, then execute actions once.
+    task = (
+        await s.execute(
+            select(AssistantTask)
+            .where(AssistantTask.id == task.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     if task.input_kind != "chat" or task.status != "awaiting_confirmation":
         raise HTTPException(409, "Нечего подтверждать")
     if not task.confirm_token or not secrets.compare_digest(task.confirm_token, token):

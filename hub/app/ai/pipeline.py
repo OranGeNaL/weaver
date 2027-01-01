@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
@@ -405,6 +406,16 @@ async def confirm_task(s: AsyncSession, user: User, task: AssistantTask, body: A
 
     from app.api.downloads import create_batch
 
+    # Serialize concurrent confirmations of the same task: the second waits for the row lock and then
+    # sees the committed `confirmed` status instead of executing the actions twice.
+    task = (
+        await s.execute(
+            select(AssistantTask)
+            .where(AssistantTask.id == task.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
     if task.status != "awaiting_confirmation":
         raise HTTPException(409, "Задача уже подтверждена или ещё не готова")
     if not task.confirm_token or not secrets.compare_digest(task.confirm_token, body.confirm_token):

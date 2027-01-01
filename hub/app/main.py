@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from contextlib import asynccontextmanager
 
 from cryptography.fernet import Fernet
@@ -31,6 +32,141 @@ from app.logging_setup import setup_logging
 from app.oidc import OidcError
 
 log = logging.getLogger("app")
+
+
+class TrustedProxyMiddleware:
+    """Applies X-Forwarded-For/Proto only when the direct TCP peer is an explicitly trusted proxy IP.
+
+    Runs before uvicorn/app routing (compose starts uvicorn without `--proxy-headers`), so the original peer
+    address is still in `scope["client"]`; the derived client IP then feeds rate-limit buckets per real client.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        from starlette.requests import Request
+
+        settings = get_settings()
+        request = Request(scope)
+        peer = request.client.host if request.client is not None else "unknown"
+        trusted = _trusted_proxy_peer(peer, settings)
+        state = scope.setdefault("state", {})
+        if isinstance(state, dict):
+            state["peer_ip"] = peer
+            state["proxy_trusted"] = trusted
+        if trusted:
+            forwarded_for = request.headers.get("x-forwarded-for") or ""
+            hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+            if hops:
+                trusted_ips = _trusted_proxy_set(settings)
+                client_ip = hops[0]
+                for hop in reversed(hops):
+                    if not _ip_in_set(hop, trusted_ips):
+                        client_ip = hop
+                        break
+                if _valid_ip(client_ip):
+                    port = scope["client"][1] if scope.get("client") else 0
+                    scope["client"] = (client_ip, port)
+            forwarded_proto = request.headers.get("x-forwarded-proto") or ""
+            proto = next((v.strip().lower() for v in reversed(forwarded_proto.split(",")) if v.strip()), "")
+            if proto in ("http", "https"):
+                scope["scheme"] = proto
+        await self.app(scope, receive, send)
+
+
+def _valid_ip(value: str) -> bool:
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _trusted_proxy_set(settings: Settings) -> set[str]:
+    from app.http_security import _parse_ips
+
+    return _parse_ips(settings.trusted_forwarded_ips)
+
+
+def _ip_in_set(value: str, allowed: set[str]) -> bool:
+    from app.http_security import _is_ip_in
+
+    return _is_ip_in(value, allowed)
+
+
+def _trusted_proxy_peer(peer: str, settings: Settings) -> bool:
+    return _ip_in_set(peer, _trusted_proxy_set(settings))
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """Pure ASGI streaming body limit: enforces the limit on actual received bytes, not just Content-Length."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        from starlette.requests import Request
+
+        request = Request(scope, receive=receive)
+        limit = body_limit_for(request, get_settings())
+        if limit is None:
+            await self.app(scope, receive, send)
+            return
+        declared = request.headers.get("content-length")
+        if declared:
+            try:
+                if int(declared) > limit:
+                    await JSONResponse({"detail": "Слишком большое тело запроса"}, status_code=413)(
+                        scope, receive, send
+                    )
+                    return
+            except ValueError:
+                pass
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, too_large
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > limit:
+                    too_large = True
+                    raise _BodyTooLarge()
+            return message
+
+        async def guarded_send(message):
+            nonlocal response_started
+            # if the body limit tripped, discard whatever error response the route tried to emit
+            if too_large:
+                return
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except _BodyTooLarge:
+            pass
+        except Exception:
+            if not too_large:
+                raise
+        if too_large and not response_started:
+            await JSONResponse({"detail": "Слишком большое тело запроса"}, status_code=413)(scope, receive, send)
 
 
 def _import_handlers() -> None:
@@ -66,6 +202,8 @@ def _looks_placeholder(value: str) -> bool:
 
 def _validate_secrets(s: Settings) -> None:
     """The Hub never starts with an unsafe default: strong JWT key, valid Fernet key, production checks."""
+    if any(item.strip() == "*" for item in (getattr(s, "trusted_forwarded_ips", "") or "").split(",")):
+        raise RuntimeError("TRUSTED_FORWARDED_IPS не может содержать '*': перечислите только реальные IP/CIDR прокси.")
     jwt = s.jwt_signing_key or ""
     if not jwt:
         raise RuntimeError(
@@ -104,8 +242,12 @@ def _validate_secrets(s: Settings) -> None:
                 "PUBLIC_HUB_URL должен использовать https:// в production "
                 "(или явно задайте ALLOW_INSECURE_HTTP=true для доверенной локальной сети)."
             )
-        if not s.backup_age_recipient:
+        if not getattr(s, "backup_age_recipient", ""):
             raise RuntimeError("BACKUP_AGE_RECIPIENT обязателен в production для шифрования бэкапов.")
+        if not shutil.which("age"):
+            raise RuntimeError(
+                "BACKUP_AGE_RECIPIENT задан, но утилита age не найдена: установите age или уберите шифрование бэкапов."
+            )
 
 
 @asynccontextmanager
@@ -207,9 +349,12 @@ def create_app() -> FastAPI:
     if settings.environment == "production" and settings.public_hub_url:
         from urllib.parse import urlsplit
 
-        host = urlsplit(settings.public_hub_url).hostname
-        if host:
-            allowed_hosts = [host, "localhost", "127.0.0.1"]
+        hosts = ["localhost", "127.0.0.1"]
+        for url in (settings.public_hub_url, settings.hub_internal_url):
+            host = urlsplit(url).hostname if url else None
+            if host and host not in hosts:
+                hosts.insert(0, host)
+        allowed_hosts = hosts
 
     app = FastAPI(
         title="Weaver Hub",
@@ -334,6 +479,9 @@ def create_app() -> FastAPI:
         if path.startswith(("/api/admin/", "/api/auth/")):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(TrustedProxyMiddleware)
 
     @app.get("/admin", include_in_schema=False)
     async def admin_root():

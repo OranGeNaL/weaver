@@ -254,7 +254,16 @@ class Ids:
                 if uid in uids and ref and not self._refs[uid]:
                     self._refs[uid] = ref
 
-    async def complete(self, ref: str | None, uid: str | None, *, strict: bool = True) -> tuple[str | None, str | None]:
+    async def complete(
+        self,
+        ref: str | None,
+        uid: str | None,
+        *,
+        strict: bool = True,
+        target_type: str = "track",
+    ) -> tuple[str | None, str | None]:
+        if target_type != "track":
+            return await self._complete_typed(ref, uid, target_type=target_type, strict=strict)
         if ref and uid:
             if ref.startswith("lib:") and ref[4:] == uid:
                 return ref, uid
@@ -288,6 +297,94 @@ class Ids:
             if uid not in self._refs:
                 self._refs[uid] = await _ref_of_uid(self.s, uid)
             ref = self._refs[uid]
+        return ref, uid
+
+    async def _complete_typed(
+        self,
+        ref: str | None,
+        uid: str | None,
+        *,
+        target_type: str,
+        strict: bool = True,
+    ) -> tuple[str | None, str | None]:
+        """Validates/complete `ref`↔`uid` for album/artist targets (same rules as tracks)."""
+        from app.models import Album, Artist, FavoriteSubject
+
+        if ref and uid:
+            if ref.startswith("lib:") and ref[4:] == uid:
+                return ref, uid
+            if not strict:
+                return ref, uid
+            verified = (
+                await self.s.execute(
+                    select(FavoriteSubject.id)
+                    .where(
+                        FavoriteSubject.target_type == target_type,
+                        FavoriteSubject.ref == ref,
+                        FavoriteSubject.uid == uid,
+                    )
+                    .limit(1)
+                )
+            ).first()
+            if verified is not None:
+                return ref, uid
+            if target_type == "album":
+                album = (await self.s.execute(select(Album).where(Album.uid == uid).limit(1))).scalar_one_or_none()
+                if album is not None and album.deezer_album_id:
+                    if ref == f"dz:{album.deezer_album_id}":
+                        return ref, uid
+                    if ref.startswith("dz:"):
+                        raise ValueError("Несогласованные ref и uid")
+                if ref.startswith("dz:"):
+                    try:
+                        _, id_ = split_ref(ref)
+                    except ValueError:
+                        raise ValueError("Несогласованные ref и uid") from None
+                    found = (
+                        await self.s.execute(select(Album.uid).where(Album.deezer_album_id == id_).limit(1))
+                    ).scalar_one_or_none()
+                    if found is not None:
+                        if found == uid:
+                            return ref, uid
+                        raise ValueError("Несогласованные ref и uid")
+                raise ValueError("Несогласованные ref и uid")
+            if target_type == "artist":
+                artist = (await self.s.execute(select(Artist.id).where(Artist.uid == uid).limit(1))).first()
+                if artist is None:
+                    raise ValueError("Несогласованные ref и uid")
+                conflict = (
+                    await self.s.execute(
+                        select(FavoriteSubject.id)
+                        .where(
+                            FavoriteSubject.target_type == "artist",
+                            FavoriteSubject.uid.is_not(None),
+                            FavoriteSubject.ref.is_not(None),
+                            or_(
+                                FavoriteSubject.ref == ref,
+                                FavoriteSubject.uid == uid,
+                            ),
+                        )
+                        .limit(1)
+                    )
+                ).first()
+                if conflict is not None:
+                    raise ValueError("Несогласованные ref и uid")
+                return ref, uid
+            raise ValueError("Несогласованные ref и uid")
+        if ref and not uid and target_type == "album":
+            if ref.startswith("dz:"):
+                try:
+                    _, id_ = split_ref(ref)
+                except ValueError:
+                    return ref, uid
+                uid = (
+                    await self.s.execute(select(Album.uid).where(Album.deezer_album_id == id_).limit(1))
+                ).scalar_one_or_none()
+            return ref, uid
+        if uid and not ref and target_type == "album":
+            album = (await self.s.execute(select(Album).where(Album.uid == uid).limit(1))).scalar_one_or_none()
+            if album is not None and album.deezer_album_id:
+                return f"dz:{album.deezer_album_id}", uid
         return ref, uid
 
 
@@ -501,16 +598,18 @@ async def record_events(
     if causal_batch:
         before_favorites = await _favorites_snapshot(session, user_id, now)
     fill = Ids(session)
+    listened_refs: list[str] = []
     for e in events:
         if e.event_id in seen:
             out.duplicates += 1
             continue
         seen.add(e.event_id)
         try:
-            ref, uid = await fill.complete(e.ref, e.uid) if e.target_type == "track" else (e.ref, None)
+            ref, uid = await fill.complete(e.ref, e.uid, target_type=e.target_type)
         except ValueError as err:
             out.rejected.append({"index": len(out.rejected), "event_id": e.event_id, "detail": str(err)})
             continue
+        event_uid = uid if e.target_type == "track" else None
         if e.target_type == "track" and uid is None and ref:
             # `lib:<uid>` and a bare uid name a library track: resolved like a catalog ref
             uid = await track_uid_of(session, ref)
@@ -525,7 +624,7 @@ async def record_events(
             ts=event_time(e.ts, now),
             kind=e.kind,
             ref=ref,
-            track_uid=uid,
+            track_uid=event_uid,
             position_s=e.position_s,
             duration_s=e.duration_s,
             context=e.context,
@@ -546,6 +645,8 @@ async def record_events(
             out.duplicates += 1
             continue
         out.accepted += 1
+        if e.kind in ("start", "finish") and ref and ref not in listened_refs:
+            listened_refs.append(ref)
         if e.kind in ("like", "unlike"):
             from app.api.schemas import FavoriteTarget
             from app.favorites import remember
@@ -573,6 +674,11 @@ async def record_events(
             )
         elif e.kind == "undislike":
             await remove_dislikes(session, user_id, ref=ref, uid=uid, artist_ref=None, complete=False)
+    if listened_refs:
+        from app.imports.core import listened
+
+        for ref_value in listened_refs:
+            await listened(user_id, ref_value)
     if causal_batch and out.accepted:
         after_favorites = await _favorites_snapshot(session, user_id, now)
         for key, state in after_favorites.items():

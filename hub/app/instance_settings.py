@@ -933,8 +933,14 @@ async def rollback_settings(
         )
     )
     await s.flush()
-    await s.commit()
-    await _apply_effective(after_cfg, settings, s)
+    previous_cfg = settings.cfg
+    async with apply_lock:
+        await _apply_effective(after_cfg, settings, s)
+        try:
+            await s.commit()
+        except BaseException:
+            settings.cfg = previous_cfg
+            raise
     log.info(
         "instance settings rolled back: revision=%s to=%s actor=%s keys=%s",
         new_revision,

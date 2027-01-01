@@ -34,7 +34,14 @@ from yt_dlp.utils import DownloadCancelled, DownloadError, ExtractorError
 
 from app.config import YtdlpCfg
 from app.net import PrioritySemaphore, make_client, proxy_for_domains
-from app.providers.base import Candidate, ProviderError, StreamSource, TrackQuery
+from app.providers.base import (
+    Candidate,
+    ProviderError,
+    StreamSource,
+    TrackQuery,
+    safe_staging_path,
+    validate_provider_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -723,6 +730,7 @@ class YtdlpProvider:
         return out
 
     async def enrich(self, c: Candidate) -> Candidate:
+        validate_provider_id(c.provider_id)
         if c.enriched:
             return c
         info = await self._metadata(c.provider_id)
@@ -747,11 +755,14 @@ class YtdlpProvider:
 
     def media_url(self, c: Candidate) -> str:
         """The page yt-dlp downloads the candidate from."""
-        return WATCH_URL.format(id=c.provider_id)
+        return WATCH_URL.format(id=validate_provider_id(c.provider_id))
 
     async def fetch(self, c: Candidate, dest_dir: Path, on_progress: ProgressCb | None = None) -> Path:
+        safe_id = validate_provider_id(c.provider_id)
         dest_dir = Path(dest_dir)
         await asyncio.to_thread(dest_dir.mkdir, parents=True, exist_ok=True)
+        stage = dest_dir.resolve()
+        template = safe_staging_path(stage, f"ytdlp_{safe_id}.%(ext)s")
         loop = asyncio.get_running_loop()
         cancelled = threading.Event()
         last = [-1.0]
@@ -781,7 +792,7 @@ class YtdlpProvider:
             pp = {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}
         opts = {
             "format": "bestaudio/best",
-            "outtmpl": str(dest_dir / f"ytdlp_{c.provider_id}.%(ext)s"),
+            "outtmpl": str(template),
             "postprocessors": [pp],
             "progress_hooks": [hook],
             "overwrites": True,
@@ -796,13 +807,17 @@ class YtdlpProvider:
                     info = on_answering_servers(cast(dict[str, Any], info))
                 info = ydl.process_ie_result(cast(Any, info), download=True)
             for rd in (info or {}).get("requested_downloads") or []:
-                if (fp := rd.get("filepath")) and Path(fp).is_file():
-                    return Path(fp)
-            files = [
-                p for p in dest_dir.glob(f"ytdlp_{c.provider_id}.*") if p.suffix.lower() in _AUDIO_EXTS and p.is_file()
-            ]
+                if fp := rd.get("filepath"):
+                    candidate_path = Path(fp).resolve()
+                    if candidate_path.is_relative_to(stage) and candidate_path.is_file():
+                        return candidate_path
+            files = []
+            for p in stage.glob(f"ytdlp_{safe_id}.*"):
+                resolved = p.resolve()
+                if resolved.is_relative_to(stage) and resolved.suffix.lower() in _AUDIO_EXTS and resolved.is_file():
+                    files.append(resolved)
             if not files:
-                raise ProviderError(f"yt-dlp finished but no file for {c.provider_id} in {dest_dir}")
+                raise ProviderError(f"yt-dlp finished but no file for {safe_id} in {stage}")
             return max(files, key=lambda p: p.stat().st_mtime)
 
         try:
@@ -817,11 +832,12 @@ class YtdlpProvider:
         A format found by the search's metadata lookup is used once; a renewal extracts afresh. A media server
         that doesn't answer gives way to another of the video's (`answering_url`). A URL behind an ad is
         returned once the ad could be skipped (`MAX_AD_WAIT_S`)."""
+        safe_id = validate_provider_id(c.provider_id)
         cached = self._stream_urls.pop(c.provider_id, None)
         if cached and time.monotonic() - cached[0] < STREAM_URL_TTL_S:
             info = cached[1]
         else:
-            info = await self._run(self._extract, WATCH_URL.format(id=c.provider_id), format=LISTEN_FORMAT)
+            info = await self._run(self._extract, WATCH_URL.format(id=safe_id), format=LISTEN_FORMAT)
         url = info.get("url")
         if not url:
             raise ProviderError(f"yt-dlp: нет прямой ссылки на аудио для {c.provider_id}")

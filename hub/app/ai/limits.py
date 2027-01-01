@@ -145,5 +145,11 @@ def prepare_image(data: bytes, *, max_pixels: int, max_bytes: int) -> tuple[byte
                     if out.tell() <= max_bytes:
                         return out.getvalue(), "image/jpeg"
                 return out.getvalue(), "image/jpeg"
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as e:
+    except (
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+    ) as e:
         raise HTTPException(400, f"Некорректное изображение: {e}") from e

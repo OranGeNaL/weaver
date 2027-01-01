@@ -309,7 +309,11 @@ async def snapshot(session: AsyncSession, user_id: int, now: datetime | None = N
 
 
 async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: Iterable[str] = ()) -> FavoriteSubject:
-    """Finds or creates the exact subject; never merges/deletes other subjects or stores user target_data."""
+    """Finds or creates the exact subject; never merges/deletes other subjects or stores user target_data.
+
+    A user-supplied ref/uid pair is validated before reaching here; an existing subject's authoritative
+    ref/uid and aliases are never overwritten by a conflicting client target.
+    """
     typ = target.target_type
     keys = aliases(target) | set(extra_aliases)
     subjects = list((await s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == typ))).scalars())
@@ -317,17 +321,22 @@ async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: It
     if matches:
         matches.sort(key=lambda x: (x.ref not in {target.ref} and x.uid not in {target.uid}, x.id or 0))
         row = matches[0]
+        if target.ref and row.ref and row.ref != target.ref:
+            raise ValueError("Несогласованные ref и uid")
+        if target.uid and row.uid and row.uid != target.uid:
+            raise ValueError("Несогласованные ref и uid")
     else:
         row = FavoriteSubject(
             target_type=typ, canonical_key=min(keys) if keys else f"uid:{uuid.uuid4()}", aliases=[], data={}
         )
         s.add(row)
-    if target.ref and (not row.ref or target.ref.startswith("dz:") or target.ref.startswith("file:")):
+    if target.ref and not row.ref:
         row.ref = target.ref
-    if target.uid:
-        if not row.uid or target.ref or extra_aliases:
-            row.uid = target.uid
-    row.aliases = sorted(set(row.aliases or []) | keys)
+    if target.uid and not row.uid:
+        row.uid = target.uid
+    # only add alias keys of this same validated target; never merge another subject's aliases
+    new_aliases = {k for k in keys if k.startswith(("ref:", "uid:"))}
+    row.aliases = sorted(set(row.aliases or []) | new_aliases)
     row.enriched_at = utcnow()
     await s.flush()
     return row
@@ -350,8 +359,7 @@ async def record(
     from app.plays import Ids, event_time
 
     target = target.model_copy()
-    if target.target_type == "track":
-        target.ref, target.uid = await Ids(s).complete(target.ref, target.uid)
+    target.ref, target.uid = await Ids(s).complete(target.ref, target.uid, target_type=target.target_type)
     row = await remember(s, target)
     eid = event_id or decision_id(operation or uuid.uuid4().hex, target.target_type, row.canonical_key)
     now = utcnow()
@@ -412,8 +420,7 @@ async def command(
             id(t): operation if len(targets) == 1 else decision_id(operation, typ, min(aliases(t))) for t in group
         }
         for t in group:
-            if typ == "track":
-                t.ref, t.uid = await Ids(s).complete(t.ref, t.uid)
+            t.ref, t.uid = await Ids(s).complete(t.ref, t.uid, target_type=typ)
         for target in group:
             subject = await remember(s, target)
             if not target.uid and subject.uid:

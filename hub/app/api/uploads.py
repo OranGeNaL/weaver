@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import playlists as playlists_lib
@@ -88,6 +88,11 @@ async def upload(
     limit = cfg.max_file_mb * 1024 * 1024
     request_limit = cfg.max_request_mb * 1024 * 1024
     quota_limit = cfg.staging_mb_per_user * 1024 * 1024
+    # Serialize quota accounting per user so parallel uploads cannot both pass the same free-space check.
+    await s.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+        {"k": f"uploads-quota:{user.id}"},
+    )
     used = int(
         (
             await s.execute(

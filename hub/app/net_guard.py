@@ -28,13 +28,17 @@ class ResolvedURL:
     addresses: tuple[str, ...]
 
 
-def _match_host(host: str, patterns: tuple[str, ...] | list[str] | None) -> bool:
+def _match_host(host: str, patterns: tuple[str, ...] | list[str] | None, *, exact: bool = False) -> bool:
     if not patterns:
         return True
     host = host.lower().rstrip(".")
     for raw in patterns:
         p = raw.strip().lower()
         if not p:
+            continue
+        if exact:
+            if host == p:
+                return True
             continue
         if p == "*":
             return True
@@ -73,6 +77,7 @@ async def validate_url(
     allow_hosts: tuple[str, ...] | list[str] | None = None,
     allow_private_hosts: tuple[str, ...] | list[str] | None = None,
     allow_ports: tuple[int, ...] | list[int] | None = None,
+    strict_hosts: bool = False,
 ) -> ResolvedURL:
     """Validates scheme/host/port and every resolved address of `url`; raises EgressError when unsafe."""
     if not isinstance(url, str) or not url.strip():
@@ -95,7 +100,7 @@ async def validate_url(
     allowed_ports = set(allow_ports) if allow_ports is not None else {80, 443}
     if port not in allowed_ports:
         raise EgressError("Недопустимый порт URL")
-    if allow_hosts is not None and not _match_host(host, allow_hosts):
+    if allow_hosts is not None and not _match_host(host, allow_hosts, exact=strict_hosts):
         raise EgressError(f"Хост не разрешён политикой исходящих запросов: {host}")
     allow_private = allow_private_hosts is not None and _match_host(host, allow_private_hosts)
 
@@ -155,6 +160,7 @@ async def safe_request(
     allow_hosts: tuple[str, ...] | list[str] | None = None,
     allow_private_hosts: tuple[str, ...] | list[str] | None = None,
     allow_ports: tuple[int, ...] | list[int] | None = None,
+    strict_hosts: bool = False,
     **kwargs: Any,
 ) -> httpx.Response:
     """Sends a request with manual redirect handling; every hop is re-validated by `validate_url`."""
@@ -163,7 +169,11 @@ async def safe_request(
     kwargs["follow_redirects"] = False
     for hop in range(max_redirects + 1):
         await validate_url(
-            current, allow_hosts=allow_hosts, allow_private_hosts=allow_private_hosts, allow_ports=allow_ports
+            current,
+            allow_hosts=allow_hosts,
+            allow_private_hosts=allow_private_hosts,
+            allow_ports=allow_ports,
+            strict_hosts=strict_hosts,
         )
         response = await client.request(method, current, **kwargs)
         if response.status_code not in (301, 302, 303, 307, 308):

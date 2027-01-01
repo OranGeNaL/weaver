@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import auth, mailer, rate_limits
@@ -217,11 +217,13 @@ async def send_email_code(email: str, client_ip: str = "unknown") -> int:
     )
     code = f"{secrets.randbelow(10**6):06d}"
     now = utcnow()
-    existing = False
     async with session_scope() as s:
+        # Serialize concurrent requests for one address: the lock is held until this transaction commits.
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+            {"k": "email-code:" + email},
+        )
         existing = (await s.execute(select(User.id).where(User.email == email))).first() is not None
-        if existing:
-            return EMAIL_RESEND_S
         recent = list(
             (
                 await s.execute(
@@ -245,6 +247,8 @@ async def send_email_code(email: str, client_ip: str = "unknown") -> int:
         await s.execute(
             update(EmailCode).where(EmailCode.email == email, EmailCode.used_at.is_(None)).values(used_at=now)
         )
+        # Existing addresses get the same bookkeeping (and therefore the same resend/hourly answers)
+        # but no letter is sent.
         row = EmailCode(
             email=email,
             code_hash=_code_hash(email, code),
@@ -253,13 +257,16 @@ async def send_email_code(email: str, client_ip: str = "unknown") -> int:
         s.add(row)
         await s.flush()
         row_id = row.id
-    text = (
+    if existing:
+        log.info("registration code requested for existing address %s: no letter sent", email)
+        return EMAIL_RESEND_S
+    letter_text = (
         f"Ваш код для регистрации в Weaver: {code}\n\n"
         f"Введите его на экране регистрации. Код действует {settings.email_code_minutes} минут.\n"
         "Если вы не регистрировались в Weaver, просто не обращайте внимания на это письмо.\n"
     )
     try:
-        await mailer.send(email, f"Код Weaver: {code}", text)
+        await mailer.send(email, f"Код Weaver: {code}", letter_text)
     except mailer.MailError as e:
         async with session_scope() as s:  # not sent: asking again right away is fine
             await s.execute(delete(EmailCode).where(EmailCode.id == row_id))

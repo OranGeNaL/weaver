@@ -222,9 +222,9 @@ async def discovery(p: Provider) -> dict[str, Any]:
         return cached[0]
     try:
         hosts = _allowed_hosts(p)
-        await validate_url(p.discovery_url, allow_hosts=hosts)
+        await validate_url(p.discovery_url, allow_hosts=hosts, strict_hosts=True)
         async with _client() as client:
-            r = await safe_request(client, "GET", p.discovery_url, allow_hosts=hosts)
+            r = await safe_request(client, "GET", p.discovery_url, allow_hosts=hosts, strict_hosts=True)
             if r.status_code >= 400:
                 raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже")
             body = await read_limited(r, 512 * 1024)
@@ -290,9 +290,9 @@ async def _jwks(uri: str, p: Provider | None = None) -> dict[str, rsa.RSAPublicK
         return cached[0]
     try:
         hosts = _allowed_hosts(p) if p is not None else (urlsplit(uri).hostname or "",)
-        await validate_url(uri, allow_hosts=hosts)
+        await validate_url(uri, allow_hosts=hosts, strict_hosts=True)
         async with _client() as client:
-            r = await safe_request(client, "GET", uri, allow_hosts=hosts)
+            r = await safe_request(client, "GET", uri, allow_hosts=hosts, strict_hosts=True)
             if r.status_code >= 400:
                 raise OidcError(502, "OIDC-провайдер не отвечает: попробуйте позже")
             body = await read_limited(r, 1024 * 1024)
@@ -308,6 +308,27 @@ async def _jwks(uri: str, p: Provider | None = None) -> dict[str, rsa.RSAPublicK
     m = re.search(r"max-age=(\d+)", r.headers.get("cache-control", ""))
     _keys[uri] = (keys, time.time() + (int(m.group(1)) if m else 3600))
     return keys
+
+
+def validate_audience(claims: dict[str, Any], client_id: str) -> None:
+    """OIDC Core audience/azp check: with a list aud azp is required and must be our client_id."""
+    aud = claims.get("aud")
+    azp = claims.get("azp")
+    cid = client_id.encode("utf-8")
+
+    def azp_ok() -> bool:
+        return isinstance(azp, str) and secrets.compare_digest(azp.encode("utf-8"), cid)
+
+    if isinstance(aud, list):
+        if client_id not in aud:
+            raise OidcError(400, "id_token выпущен для другого приложения")
+        if not azp_ok():
+            raise OidcError(400, "id_token выпущен для другого приложения (azp)")
+    elif aud == client_id:
+        if azp is not None and not azp_ok():
+            raise OidcError(400, "id_token выпущен для другого приложения (azp)")
+    else:
+        raise OidcError(400, "id_token выпущен для другого приложения")
 
 
 async def verify_id_token(p: Provider, token: str, nonce: str) -> dict[str, Any]:
@@ -337,14 +358,7 @@ async def verify_id_token(p: Provider, token: str, nonce: str) -> dict[str, Any]
     issuer = str(claims.get("iss") or "").rstrip("/")
     if issuer not in {p.issuer.rstrip("/"), str(doc.get("issuer") or "").rstrip("/")}:
         raise OidcError(400, "id_token выпущен другим провайдером")
-    aud = claims.get("aud")
-    if isinstance(aud, list):
-        if p.client_id not in aud:
-            raise OidcError(400, "id_token выпущен для другого приложения")
-        if len(aud) > 1 and str(claims.get("azp") or "") != p.client_id:
-            raise OidcError(400, "id_token выпущен для другого приложения (azp)")
-    elif aud != p.client_id:
-        raise OidcError(400, "id_token выпущен для другого приложения")
+    validate_audience(claims, p.client_id)
     if float(claims.get("exp", 0)) < now - SKEW_S or float(claims.get("iat", now)) > now + SKEW_S:
         raise OidcError(400, "id_token истёк: попробуйте войти снова")
     token_nonce = str(claims.get("nonce") or "").encode("utf-8")
@@ -376,6 +390,7 @@ async def exchange_code(p: Provider, code: str, pending: Pending, redirect_uri: 
                 "POST",
                 token_endpoint,
                 allow_hosts=hosts,
+                strict_hosts=True,
                 data=data,
                 headers={"Accept": "application/json"},
             )

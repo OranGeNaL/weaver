@@ -24,7 +24,15 @@ from app.config import SoulseekCfg, get_settings
 from app.matching.normalize import uncensored_marker
 from app.matching.soulseek import identify, remote_parts, search_terms, split_search_query
 from app.net import PrioritySemaphore
-from app.providers.base import Candidate, ProviderError, ProviderUnavailable, StreamSource, TrackQuery
+from app.providers.base import (
+    Candidate,
+    ProviderError,
+    ProviderUnavailable,
+    StreamSource,
+    TrackQuery,
+    safe_staging_path,
+    validate_provider_id,
+)
 
 _BATCHES = "/transfers/downloads/batches"
 _POLL_S = 0.5
@@ -375,14 +383,15 @@ class SoulseekProvider:
             raise ProviderError("Файл Soulseek не соответствует настройкам качества")
 
     async def fetch(self, c: Candidate, dest_dir: Path, on_progress: Callable[[float], None] | None = None) -> Path:
+        validate_provider_id(c.provider_id)
         remote = RemoteFile.parse(c.extra.get("peer"), c.extra.get("filename"), c.extra.get("size"), self.cfg)
         if remote is None or remote.id != c.provider_id:
             raise ProviderError("Некорректный файл Soulseek")
+        dest = safe_staging_path(Path(dest_dir), f"soulseek_{validate_provider_id(remote.id)}.{remote.format}")
         lock = self.file_locks[int(remote.id[:2], 16) % len(self.file_locks)]
         async with lock, self.transfer_slots:
             batch, result = await self._previous(remote) or await self._enqueue(remote)
             source = result if isinstance(result, Path) else await self._wait(remote, batch, result, on_progress)
-            dest = dest_dir / f"soulseek_{remote.id}.{remote.format}"
             await asyncio.to_thread(shutil.copyfile, source, dest)
             # the batch folder held only this file: slskd's volume doesn't keep a second copy of the library
             await asyncio.to_thread(shutil.rmtree, source.parent, True)

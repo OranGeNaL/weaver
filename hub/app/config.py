@@ -178,6 +178,8 @@ class AssistantCfg(BaseModel):
     max_stored_messages: int = 100
     image_retention_hours: int = 24
     max_task_storage_mb: int = 200
+    # hard limit for an assistant multipart/JSON request body (streamed before parsing)
+    max_request_mb: int = 256
 
 
 class LibraryCfg(BaseModel):

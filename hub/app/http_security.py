@@ -55,7 +55,8 @@ def _parse_ips(raw: str) -> set[str]:
     out: set[str] = set()
     for item in (raw or "").split(","):
         value = item.strip()
-        if value:
+        # never honour a wildcard: only explicitly enumerated proxy IPs/CIDRs are trusted
+        if value and value != "*":
             out.add(value)
     return out
 
@@ -86,13 +87,20 @@ def client_host(request: Request) -> str:
 
 
 def is_trusted_proxy(request: Request, settings: Settings) -> bool:
-    return _is_ip_in(client_host(request), _parse_ips(settings.trusted_forwarded_ips))
+    state = request.scope.get("state") or {}
+    if isinstance(state, dict) and "proxy_trusted" in state:
+        return bool(state["proxy_trusted"])
+    peer = state.get("peer_ip") if isinstance(state, dict) else None
+    return _is_ip_in(str(peer or client_host(request)), _parse_ips(settings.trusted_forwarded_ips))
 
 
 def effective_scheme(request: Request, settings: Settings) -> str:
     forwarded = request.headers.get("x-forwarded-proto")
     if forwarded and is_trusted_proxy(request, settings):
-        return forwarded.split(",")[0].strip().lower()
+        # the nearest trusted proxy's value is the rightmost non-empty one (client-supplied prefix is spoofable)
+        value = next((v.strip().lower() for v in reversed(forwarded.split(",")) if v.strip()), "")
+        if value in ("http", "https"):
+            return value
     return request.url.scheme
 
 
@@ -159,11 +167,11 @@ def body_limit_for(request: Request, settings: Settings) -> int | None:
         return None
     ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if ctype.startswith("multipart/form-data"):
-        limit_mb = settings.cfg.uploads.max_request_mb
-        return limit_mb * 1024 * 1024
-    if ctype == "application/json" or ctype.endswith("+json"):
-        return settings.cfg.security.max_json_body_mb * 1024 * 1024
-    return None
+        if path in ("/api/assistant/tasks", "/api/assistant/chat"):
+            return settings.cfg.assistant.max_request_mb * 1024 * 1024
+        return settings.cfg.uploads.max_request_mb * 1024 * 1024
+    # any non-multipart mutating API body (JSON or otherwise) is bounded by the JSON limit
+    return settings.cfg.security.max_json_body_mb * 1024 * 1024
 
 
 def security_headers_for(path: str) -> dict[str, str]:

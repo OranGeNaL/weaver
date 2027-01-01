@@ -27,6 +27,58 @@ MAX_IMAGE_MB = 15  # backwards-compatible default
 IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/heic": "heic"}
 
 
+class _MultipartTooLarge(Exception):
+    pass
+
+
+class _LimitedMultiPartParser:
+    """Streaming multipart parser that rejects oversized files/too many files before buffering the whole body."""
+
+    @staticmethod
+    async def parse(request: Request, *, max_files: int, max_file_bytes: int, max_total_bytes: int):
+        from starlette.formparsers import MultiPartException, MultiPartParser
+
+        class Parser(MultiPartParser):
+            def __init__(self, headers, stream):
+                super().__init__(headers, stream, max_files=max_files, max_fields=100)
+                self.total_bytes = 0
+                self.current_file_bytes = 0
+
+            def on_part_begin(self):
+                self.current_file_bytes = 0
+                super().on_part_begin()
+
+            def on_part_data(self, data, start, end):
+                size = end - start
+                self.total_bytes += size
+                if self.total_bytes > max_total_bytes:
+                    raise _MultipartTooLarge("Слишком большой объём изображений")
+                if self._current_part.file is not None:
+                    self.current_file_bytes += size
+                    if self.current_file_bytes > max_file_bytes:
+                        raise _MultipartTooLarge(f"Картинка больше {get_settings().cfg.assistant.max_image_mb} МБ")
+                super().on_part_data(data, start, end)
+
+        parser = Parser(request.headers, request.stream())
+        try:
+            return await parser.parse()
+        except _MultipartTooLarge as e:
+            raise HTTPException(413, str(e)) from e
+        except MultiPartException as e:
+            if "Too many files" in str(e):
+                raise HTTPException(400, f"В одном сообщении не больше {max_files} фотографий") from e
+            raise HTTPException(400, "Некорректная форма") from e
+
+
+async def _limited_form(request: Request):
+    cfg = get_settings().cfg.assistant
+    max_bytes = cfg.max_image_mb * 1024 * 1024
+    max_total = cfg.max_task_storage_mb * 1024 * 1024
+    return await _LimitedMultiPartParser.parse(
+        request, max_files=cfg.max_images, max_file_bytes=max_bytes, max_total_bytes=max_total
+    )
+
+
 def _form_text(value: Any) -> str | None:
     """A multipart field that is text (not an uploaded file)."""
     return value if isinstance(value, str) else None
@@ -47,7 +99,7 @@ async def create_task(
     body: AssistantTextIn | None = None
     cfg = get_settings().cfg.assistant
     if ctype.startswith("multipart/form-data"):
-        form = await request.form()
+        form = await _limited_form(request)
         files = [f for f in form.getlist("images") if hasattr(f, "read")]
         if len(files) > cfg.max_images:
             raise HTTPException(400, f"В одном сообщении не больше {cfg.max_images} фотографий")
@@ -282,7 +334,7 @@ async def chat(
     cfg = get_settings().cfg.assistant
     images: list[tuple[bytes, str]] = []
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
-        form = await request.form()
+        form = await _limited_form(request)
         try:
             raw_messages = form.get("messages")
             if not isinstance(raw_messages, str) or len(raw_messages.encode("utf-8")) > 2 * 1024 * 1024:
@@ -292,6 +344,8 @@ async def chat(
                 messages=json.loads(raw_messages),
                 chat_id=int(raw_chat) if isinstance(raw_chat, str) and raw_chat else None,
             )
+        except HTTPException:
+            raise
         except Exception as e:
             from pydantic import ValidationError as _ValidationError
 
@@ -320,6 +374,8 @@ async def chat(
     else:
         try:
             body = ChatIn.model_validate(await request.json())
+        except HTTPException:
+            raise
         except Exception as e:
             from pydantic import ValidationError as _ValidationError
 
