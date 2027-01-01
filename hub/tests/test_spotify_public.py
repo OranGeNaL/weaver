@@ -279,3 +279,123 @@ async def test_resolver_cache_ttl_and_errors_not_cached() -> None:
         with pytest.raises(SpotifyNotFound):
             await resolver.resolve(f"https://open.spotify.com/track/{sid}")
     assert err_route.call_count == 2
+
+
+def test_normalize_real_playlist_fixture_detects_embed_limit_without_track_count() -> None:
+    data = load("spotify_embed_playlist_live.json")
+    entity = data["props"]["pageProps"]["state"]["data"]["entity"]
+    assert "trackCount" not in entity and "totalTracks" not in entity
+    assert isinstance(entity["trackList"], list) and len(entity["trackList"]) == 50
+    out = normalize_spotify_ref("playlist", entity)
+    assert len(out.tracks) == 50
+    assert out.track_count == 50 and out.truncated is True
+    assert "audioPreview" not in out.model_dump_json() and "p.scdn.co" not in out.model_dump_json()
+
+
+def test_normalize_handles_non_list_track_list_and_artists() -> None:
+    entity = {
+        "type": "track",
+        "name": "Broken shape",
+        "subtitle": "Artist",
+        "trackList": "not-a-list",
+        "artists": {"unexpected": True},
+        "uri": f"spotify:track:{TRACK_ID}",
+    }
+    out = normalize_spotify_ref("track", entity)
+    assert out.title == "Broken shape" and out.tracks[0].title == "Broken shape"
+    assert out.track_count == 1 and out.truncated is False
+
+    from app.ai import links
+
+    extraction = links.spotify_extraction({"props": {"pageProps": {"state": {"data": {"entity": entity}}}}})
+    assert len(extraction.items) == 1
+    assert extraction.items[0].artist_raw == "Artist"
+    assert extraction.items[0].title_raw == "Broken shape"
+
+    broken_playlist = {
+        "type": "track",
+        "name": "Track without trackList",
+        "artists": [{"name": "A"}, "B"],
+        "subtitle": {"not": "a string"},
+        "trackList": 12345,
+        "uri": f"spotify:track:{TRACK_ID}",
+    }
+    extraction2 = links.spotify_extraction({"props": {"pageProps": {"state": {"data": {"entity": broken_playlist}}}}})
+    assert extraction2.items[0].artist_raw == "A, B"
+
+
+@pytest.mark.asyncio
+async def test_resolver_streams_embed_and_aborts_oversize(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = 0
+
+    async def body():
+        nonlocal chunks
+        for _ in range(300):
+            chunks += 1
+            yield b"x" * 1024
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body())
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        sp, "make_client", lambda **kw: httpx.AsyncClient(transport=transport, headers=kw.get("headers"))
+    )
+    with pytest.raises(SpotifyTooLarge) as e:
+        await SpotifyResolver(max_bytes=4096).resolve(f"https://open.spotify.com/track/{TRACK_ID}")
+    assert e.value.status_code == 413
+    # read_limited stopped after the limit: the whole 300-chunk stream was never pulled into memory
+    assert chunks < 300
+
+
+@pytest.mark.asyncio
+async def test_safe_request_streams_redirect_hops_and_bounds_final_body() -> None:
+    from app.net_guard import read_limited, safe_request
+
+    produced = 0
+
+    async def huge():
+        nonlocal produced
+        for _ in range(200):
+            produced += 1
+            yield b"y" * 1024
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "/final"}, content=huge())
+        return httpx.Response(200, content=huge())
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        r = await safe_request(
+            client,
+            "GET",
+            "https://93.184.216.34/start",
+            allow_hosts=("93.184.216.34",),
+            strict_hosts=True,
+            stream=True,
+        )
+        try:
+            assert str(r.url).endswith("/final")
+            assert produced < 5  # the big redirect hop body was never read
+            with pytest.raises(sp.ResponseTooLarge):
+                await read_limited(r, 4096)
+            assert produced < 200  # the final body was cut off at the limit
+        finally:
+            await r.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolver_dns_failure_is_502(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    from app.config import get_settings
+
+    async def no_dns(host: str, port: int) -> list[str]:
+        raise socket.gaierror("name resolution failed")
+
+    monkeypatch.setattr(get_settings(), "environment", "production")
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    with pytest.raises(SpotifyUnavailable) as e:
+        await SpotifyResolver().resolve(f"https://open.spotify.com/track/{TRACK_ID}")
+    assert e.value.status_code == 502 and "недоступен" in str(e.value)

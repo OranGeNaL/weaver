@@ -385,9 +385,25 @@ def spotify_next_data(html: str) -> dict:
         raise LinkFetchError(str(e)) from e
 
 
-def _spotify_artists(subtitle: str | None) -> str:
-    parts = [x.strip() for x in (subtitle or "").replace(" ", " ").split(",")]
+def _spotify_artists(subtitle: object) -> str:
+    if not isinstance(subtitle, str):
+        return ""
+    parts = [x.strip() for x in subtitle.replace("\u00a0", " ").split(",")]
     return ", ".join(x for x in parts if x)
+
+
+def _spotify_name_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, dict):
+            name = item.get("name") or item.get("title")
+            if isinstance(name, str) and name.strip():
+                out.append(name.strip())
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
 
 
 def spotify_extraction(data: dict) -> Extraction:
@@ -407,7 +423,8 @@ def spotify_extraction(data: dict) -> Extraction:
         first = normalized.tracks[0] if normalized.tracks else None
         artist = (
             (first.artist if first is not None else "")
-            or _join_names([a.get("name") for a in ent.get("artists") or []])
+            or ", ".join(normalized.artists)
+            or ", ".join(_spotify_name_list(ent.get("artists")))
             or _spotify_artists(ent.get("subtitle"))
         )
         duration = fmt_duration(first.duration_s if first is not None else None)

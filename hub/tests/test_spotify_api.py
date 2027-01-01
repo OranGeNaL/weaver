@@ -152,3 +152,41 @@ async def test_spotify_link_cache_hit_and_error_not_cached(env) -> None:
         r = await env["client"].get("/api/search/spotify-link", params={"url": f"https://open.spotify.com/track/{sid}"})
         assert r.status_code == 404
     assert err_route.call_count == 2
+
+
+async def test_spotify_link_429_and_errors_are_no_store(env) -> None:
+    from app.config import get_settings
+    from app.services import svc
+
+    svc.spotify = SpotifyResolver()
+    get_settings().cfg.security.search_limit = 1
+    env["mock"].get(f"https://open.spotify.com/embed/track/{TRACK_ID}").mock(
+        return_value=httpx.Response(200, text=embed_html(load("spotify_embed_track.json")))
+    )
+    url = f"https://open.spotify.com/track/{TRACK_ID}"
+    first = await env["client"].get("/api/search/spotify-link", params={"url": url})
+    assert first.status_code == 200
+    second = await env["client"].get("/api/search/spotify-link", params={"url": url})
+    assert second.status_code == 429
+    assert second.headers["cache-control"] == "no-store"
+
+
+async def test_downloads_over_100_items_get_russian_422(env) -> None:
+    items = [{"artist": "Artist", "title": f"Track {i}"} for i in range(101)]
+    r = await env["client"].post("/api/downloads", json={"items": items})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == "Слишком много треков в одной загрузке"
+
+
+async def test_new_playlist_name_length_limit(env) -> None:
+    from app.config import get_settings
+    from app.services import svc
+
+    get_settings().cfg.security.max_download_items = 100
+    svc.deezer = None
+    r = await env["client"].post(
+        "/api/downloads",
+        json={"items": [{"artist": "A", "title": "B"}], "new_playlist_name": "x" * 513},
+    )
+    assert r.status_code == 422
+    assert isinstance(r.json()["detail"], (str, list))

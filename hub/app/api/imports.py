@@ -343,5 +343,8 @@ async def skip(
 ):
     """Leave this row out (it is not moved)."""
     it, _, _ = await _own_item(s, user, item_id)
-    it.status = "skipped"
+    # Remember that the user skipped this row by hand: an export refresh must not resurrect it or mark it removed.
+    raw = {k: v for k, v in (it.raw_json or {}).items() if k != "removed"}
+    raw["manual_skip"] = True
+    it.status, it.raw_json = "skipped", raw
     return {"ok": True}

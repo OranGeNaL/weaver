@@ -20,6 +20,10 @@ class ResponseTooLarge(EgressError):
     """A response exceeded the configured byte limit."""
 
 
+class EgressUnavailable(EgressError):
+    """A host could not be resolved: an upstream network failure, not an invalid URL."""
+
+
 @dataclass(frozen=True)
 class ResolvedURL:
     url: str
@@ -120,7 +124,7 @@ async def validate_url(
             if get_settings().environment == "development":
                 resolved = ()
             else:
-                raise EgressError(f"Не удалось разрешить хост: {host}") from e
+                raise EgressUnavailable(f"Не удалось разрешить хост: {host}") from e
         addresses = resolved
     for addr in addresses:
         try:
@@ -161,12 +165,16 @@ async def safe_request(
     allow_private_hosts: tuple[str, ...] | list[str] | None = None,
     allow_ports: tuple[int, ...] | list[int] | None = None,
     strict_hosts: bool = False,
+    stream: bool = False,
     **kwargs: Any,
 ) -> httpx.Response:
-    """Sends a request with manual redirect handling; every hop is re-validated by `validate_url`."""
+    """Sends a request with manual redirect handling; every hop is re-validated by `validate_url`.
+
+    `stream=True` returns an unread streaming response and closes redirect hops without buffering their bodies;
+    the caller must then read it through `read_limited` and close it (e.g. in `finally`).
+    """
     current = url
     method = method.upper()
-    kwargs["follow_redirects"] = False
     for hop in range(max_redirects + 1):
         await validate_url(
             current,
@@ -175,7 +183,10 @@ async def safe_request(
             allow_ports=allow_ports,
             strict_hosts=strict_hosts,
         )
-        response = await client.request(method, current, **kwargs)
+        if stream:
+            response = await client.send(client.build_request(method, current, **kwargs), stream=True)
+        else:
+            response = await client.request(method, current, follow_redirects=False, **kwargs)
         if response.status_code not in (301, 302, 303, 307, 308):
             return response
         location = response.headers.get("location")

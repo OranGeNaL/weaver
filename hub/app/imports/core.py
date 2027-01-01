@@ -348,6 +348,15 @@ async def fetch_snapshot(imp: Import) -> Snapshot:
     return await asyncio.to_thread(yandex.fetch, token, login)
 
 
+def _is_manual_skip(it: ImportItem) -> bool:
+    return it.status == "skipped" and bool((it.raw_json or {}).get("manual_skip"))
+
+
+def _is_sync_removed(it: ImportItem) -> bool:
+    raw = it.raw_json or {}
+    return it.status == "skipped" and bool(raw.get("removed")) and not raw.get("manual_skip")
+
+
 async def store_snapshot(
     s: AsyncSession,
     imp: Import,
@@ -364,6 +373,9 @@ async def store_snapshot(
         diff.setdefault("added", 0)
         diff.setdefault("removed", 0)
         diff.setdefault("unchanged", 0)
+    # Only a Spotify export refresh may mark missing rows as sync-removed; Yandex refreshes and the initial load
+    # never touch old rows (a manual skip in particular must survive both disappearance and reappearance).
+    spotify_sync = remove_missing_collections and imp.source == "spotify" and imp.method == "file"
     colls = {
         c.external_id: c
         for c in (await s.execute(select(ImportCollection).where(ImportCollection.import_id == imp.id))).scalars()
@@ -413,34 +425,36 @@ async def store_snapshot(
                     )
                     if lib is not None:
                         it.match, it.track_id, it.score = "owned", lib.id, 1.0
-            elif it.status == "skipped" and (it.raw_json or {}).get("removed"):
+            elif _is_sync_removed(it):
                 it.status, it.raw_json = "pending", si.raw
                 if diff is not None:
                     diff["unchanged"] += 1
+            elif _is_manual_skip(it):
+                # a row the user skipped by hand stays skipped when it reappears in the export
+                it.raw_json = {**si.raw, "manual_skip": True}
             else:
                 if it.status != "skipped" and diff is not None:
                     diff["unchanged"] += 1
                 it.raw_json = si.raw
             it.position = ipos
-        for ext, it in old.items():
-            if ext in seen:
-                continue
-            already_removed = it.status == "skipped" and bool((it.raw_json or {}).get("removed"))
-            if not already_removed:
+        if spotify_sync:
+            for ext, it in old.items():
+                if ext in seen or _is_manual_skip(it) or _is_sync_removed(it):
+                    continue
                 it.status, it.raw_json = "skipped", {**(it.raw_json or {}), "removed": True}
                 if diff is not None:
                     diff["removed"] += 1
-    if remove_missing_collections:
+    if spotify_sync:
         for external_id, coll in colls.items():
             if external_id in seen_colls:
                 continue
             old_items = (await s.execute(select(ImportItem).where(ImportItem.collection_id == coll.id))).scalars()
             for it in old_items:
-                already_removed = it.status == "skipped" and bool((it.raw_json or {}).get("removed"))
-                if not already_removed:
-                    it.status, it.raw_json = "skipped", {**(it.raw_json or {}), "removed": True}
-                    if diff is not None:
-                        diff["removed"] += 1
+                if _is_manual_skip(it) or _is_sync_removed(it):
+                    continue
+                it.status, it.raw_json = "skipped", {**(it.raw_json or {}), "removed": True}
+                if diff is not None:
+                    diff["removed"] += 1
     await s.flush()
     return fresh
 

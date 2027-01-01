@@ -20,13 +20,14 @@ import httpx
 
 from app.api.schemas import SpotifyLinkOut, SpotifyLinkTrackOut
 from app.net import make_client
-from app.net_guard import EgressError, ResponseTooLarge, read_limited, safe_request
+from app.net_guard import EgressError, EgressUnavailable, ResponseTooLarge, read_limited, safe_request
 
 SpotifyKind = Literal["track", "album", "playlist"]
 SPOTIFY_KINDS: tuple[SpotifyKind, ...] = ("track", "album", "playlist")
 SPOTIFY_EMBED_HOSTS = ("open.spotify.com",)
 SPOTIFY_SHORT_HOSTS = ("spotify.link", "spotify.app.link", "open.spotify.com")
 SPOTIFY_EMBED_MAX_BYTES = 4 * 1024 * 1024
+SPOTIFY_EMBED_PLAYLIST_LIMIT = 50
 SPOTIFY_TIMEOUT_S = 15.0
 SPOTIFY_CACHE_TTL_S = 600.0
 SPOTIFY_CACHE_MAX_ENTRIES = 256
@@ -169,6 +170,10 @@ def _bool(value: object) -> bool:
     return value if isinstance(value, bool) else bool(value) if isinstance(value, int) else False
 
 
+def _as_list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
 def _name_list(value: object) -> list[str]:
     out: list[str] = []
     if isinstance(value, str):
@@ -201,7 +206,7 @@ def _entity_artists(entity: dict[str, Any], *, kind: SpotifyKind) -> list[str]:
     if not names:
         names = _name_list(entity.get("subtitle"))
     if not names and kind == "track":
-        for track in entity.get("trackList") or []:
+        for track in _as_list(entity.get("trackList")):
             if isinstance(track, dict) and (names := _name_list(track.get("subtitle"))):
                 break
     return names
@@ -332,6 +337,7 @@ def normalize_spotify_ref(kind: SpotifyKind, entity: dict[str, Any]) -> SpotifyL
         if track is not None:
             tracks.append(track)
         declared = 1 if tracks else 0
+        has_count = True
     else:
         raw_list = entity.get("trackList")
         for item in raw_list if isinstance(raw_list, list) else []:
@@ -344,12 +350,13 @@ def normalize_spotify_ref(kind: SpotifyKind, entity: dict[str, Any]) -> SpotifyL
             if track is not None:
                 tracks.append(track)
         raw_count = entity.get("trackCount") or entity.get("totalTracks")
-        declared = (
-            raw_count
-            if isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 0
-            else len(tracks)
-        )
-    truncated = declared > len(tracks)
+        has_count = isinstance(raw_count, int) and not isinstance(raw_count, bool) and raw_count > 0
+        declared = int(raw_count) if has_count and isinstance(raw_count, int) else len(tracks)
+    # A real embed playlist has no trackCount/totalTracks; the page cuts the list at 50 tracks. Conservatively treat a
+    # playlist that came back with the full embed page size as truncated (see design.md / API.md).
+    truncated = declared > len(tracks) or (
+        kind == "playlist" and not has_count and len(tracks) >= SPOTIFY_EMBED_PLAYLIST_LIMIT
+    )
     release = _release_date(entity)
     explicit: bool | None = None
     if "isExplicit" in entity or "explicit" in entity:
@@ -390,21 +397,25 @@ async def fetch_embed_page(
             allow_hosts=SPOTIFY_EMBED_HOSTS,
             strict_hosts=True,
             max_redirects=3,
+            stream=True,
             headers={"Accept-Language": "en", "Accept": "text/html,application/xhtml+xml"},
         )
     except EgressError:
         raise
-    if resp.status_code == 404:
-        raise SpotifyNotFound("Spotify: не найдено (ссылка устарела или плейлист закрыт)")
-    if resp.status_code == 451:
-        raise SpotifyGeoBlocked("Spotify недоступен в вашем регионе")
-    if resp.status_code != 200:
-        raise SpotifyUnavailable(f"Spotify ответил HTTP {resp.status_code}")
     try:
-        body = await read_limited(resp, max_bytes)
-    except ResponseTooLarge as e:
-        raise SpotifyTooLarge("Ответ Spotify слишком большой") from e
-    return body.decode("utf-8", errors="replace")
+        if resp.status_code == 404:
+            raise SpotifyNotFound("Spotify: не найдено (ссылка устарела или плейлист закрыт)")
+        if resp.status_code == 451:
+            raise SpotifyGeoBlocked("Spotify недоступен в вашем регионе")
+        if resp.status_code != 200:
+            raise SpotifyUnavailable(f"Spotify ответил HTTP {resp.status_code}")
+        try:
+            body = await read_limited(resp, max_bytes)
+        except ResponseTooLarge as e:
+            raise SpotifyTooLarge("Ответ Spotify слишком большой") from e
+        return body.decode("utf-8", errors="replace")
+    finally:
+        await resp.aclose()
 
 
 async def resolve_short_link(client: httpx.AsyncClient, url: str) -> SpotifyRef:
@@ -417,12 +428,15 @@ async def resolve_short_link(client: httpx.AsyncClient, url: str) -> SpotifyRef:
             allow_hosts=SPOTIFY_SHORT_HOSTS,
             strict_hosts=True,
             max_redirects=3,
+            stream=True,
             headers={"Accept-Language": "en"},
         )
-        final_url = str(resp.url)
-        await resp.aclose()
     except EgressError:
         raise
+    try:
+        final_url = str(resp.url)
+    finally:
+        await resp.aclose()
     final = urlparse(final_url)
     if (final.hostname or "").lower().rstrip(".") != "open.spotify.com":
         raise UnsupportedSpotifyLink("Ссылка Spotify ведёт на недопустимый адрес")
@@ -518,6 +532,8 @@ class SpotifyResolver:
             async with self._client() as client:
                 entity = await fetch_embed_entity(client, ref.kind, ref.id, max_bytes=self.max_bytes)
             out = normalize_spotify_ref(ref.kind, entity)
+        except EgressUnavailable as e:
+            raise SpotifyUnavailable("Spotify недоступен") from e
         except EgressError as e:
             raise UnsupportedSpotifyLink("Ссылка Spotify ведёт на недопустимый адрес") from e
         except SpotifyPublicError:

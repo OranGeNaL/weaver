@@ -591,14 +591,16 @@ class DownloadTrackIn(BaseModel):
 
 
 class DownloadIn(BaseModel):
-    items: list[DownloadTrackIn] = Field(default_factory=list, max_length=100)
-    track_refs: list[str] = Field(default_factory=list, max_length=100)
+    # The batch size is checked by the endpoint against `security.max_download_items` with a Russian message, so
+    # an oversized playlist does not fail first with Pydantic's English list-length error.
+    items: list[DownloadTrackIn] = Field(default_factory=list)
+    track_refs: list[str] = Field(default_factory=list)
     album_ref: str | None = None
     artist_ref: str | None = None  # whole discography
     record_types: list[str] = ["album", "single", "ep"]  # for artist_ref
     playlist_id: str | None = None  # Hub playlist uid the new songs are added to
     playlist_anchor: str | None = None  # the playlist item they go after; None: the end
-    new_playlist_name: str | None = None
+    new_playlist_name: str | None = Field(default=None, max_length=512)
     force: bool = False  # re-download even if owned (new file next to the old one)
     star: bool = False  # ♥ on a track that isn't downloaded yet: the Hub ♥ it once it is
     favorite_event_id: str | None = Field(default=None, min_length=1, max_length=64)

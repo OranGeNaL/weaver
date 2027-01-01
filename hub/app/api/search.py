@@ -183,7 +183,12 @@ async def search_spotify_link(
 ):
     """Public Spotify track/album/playlist link → normalized metadata (no Spotify API, no audio)."""
     cfg = get_settings().cfg.security
-    await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
+    try:
+        await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
+    except HTTPException as e:
+        if e.status_code == 429:
+            e.headers = {**(e.headers or {}), "Cache-Control": "no-store"}
+        raise
     if not url or len(url) > 2048:
         return JSONResponse(
             {"detail": "Некорректная ссылка Spotify"}, status_code=400, headers={"Cache-Control": "no-store"}

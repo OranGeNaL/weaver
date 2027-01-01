@@ -780,3 +780,87 @@ async def test_spotify_sync_preview_stays_preview_and_active_yandex_rejected(env
     yandex = await prepared(c)
     r = await _sync_spotify(c, yandex["id"], ("Mix", [(OSEN, "AB1")]), None)
     assert r.status_code == 409
+
+
+async def test_spotify_sync_manual_skip_stays_skipped_and_returns_removed(env):
+    c = env["client"]
+    files = [
+        ("files", ("Playlist1.json", _sp_playlist_file("Mix", [(OSEN, "AB1"), (GOROD, "AB2")]), "application/json")),
+    ]
+    imp = (await c.post("/api/imports/spotify", files=files)).json()
+    coll = next(x for x in imp["collections"] if x["kind"] == "playlist")
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=coll["id"])}
+    skipped_id = rows[OSEN["title"]]["id"]
+
+    r = await c.post(f"/api/imports/items/{skipped_id}/skip")
+    assert r.status_code == 200, r.text
+
+    # The manually skipped track disappears from the export: it is not marked as removed by sync.
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(GOROD, "AB2")]), None)
+    assert r.status_code == 200, r.text
+    assert r.json()["removed"] == 0
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=coll["id"])}
+    assert rows[OSEN["title"]]["status"] == "skipped"
+
+    # It reappears: it must stay manually skipped, not return to pending.
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(OSEN, "AB1"), (GOROD, "AB2")]), None)
+    assert r.status_code == 200, r.text
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=coll["id"])}
+    assert rows[OSEN["title"]]["status"] == "skipped"
+
+    # A real removal from the export is marked removed and returns to pending on reappearance.
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(OSEN, "AB1")]), None)
+    assert r.status_code == 200, r.text
+    assert r.json()["removed"] == 1
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=coll["id"])}
+    assert rows[GOROD["title"]]["status"] == "skipped"
+
+    r = await _sync_spotify(c, imp["id"], ("Mix", [(OSEN, "AB1"), (GOROD, "AB2")]), None)
+    assert r.status_code == 200, r.text
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=coll["id"])}
+    assert rows[GOROD["title"]]["status"] == "pending"
+    assert rows[OSEN["title"]]["status"] == "skipped"
+
+
+async def test_yandex_sync_does_not_remove_missing_rows_or_resurrect_manual_skip(env):
+    from app.db import session_scope
+    from app.imports.sources.base import SnapCollection, SnapItem, Snapshot
+    from app.models import ImportItem
+
+    c, state = env["client"], env["state"]
+    imp = await prepared(c)
+    playlist = next(x for x in imp["collections"] if x["kind"] == "playlist")
+    rows = {x["title"]: x for x in await items(c, imp, collection_id=playlist["id"])}
+    manual_id = rows[KROVI["title"]]["id"]
+    missing_id = rows[NONE["title"]]["id"]
+    r = await c.post(f"/api/imports/items/{manual_id}/skip")
+    assert r.status_code == 200, r.text
+    r = await c.post(
+        f"/api/imports/{imp['id']}/start",
+        json={"collection_ids": [x["id"] for x in imp["collections"]], "mode": "economy", "keep_token": True},
+    )
+    assert r.status_code == 200, r.text
+    await run_imports()
+    before = {x["id"]: x["status"] for x in await items(c, imp)}
+    assert before[manual_id] == "skipped" and before[missing_id] == "not_found"
+
+    state["snapshot"] = Snapshot(
+        account="ivan",
+        collections=[
+            SnapCollection("likes", "likes", "Мне нравится", [SnapItem("3", GOROD)]),
+            SnapCollection("playlist", "77:1001", "Дорога", [SnapItem("3", GOROD)]),
+        ],
+    )
+    r = await c.post(f"/api/imports/{imp['id']}/sync")
+    assert r.status_code == 200, r.text
+    await run_imports()
+    after = {x["id"]: x["status"] for x in await items(c, imp)}
+    assert after[manual_id] == "skipped"  # manual skip survives the Yandex refresh
+    assert after[missing_id] != "skipped"  # Yandex refresh does not mark missing rows removed
+    async with session_scope() as s:
+        manual = await s.get(ImportItem, manual_id)
+        missing = await s.get(ImportItem, missing_id)
+        assert manual is not None and missing is not None
+        assert (manual.raw_json or {}).get("manual_skip") is True
+        assert not (manual.raw_json or {}).get("removed")
+        assert not (missing.raw_json or {}).get("removed")
