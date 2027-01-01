@@ -40,3 +40,30 @@
 - [x] 5.8 (Блокер 4) Документирована команда отката `alembic downgrade k1a8f4e6c0b5` (merge-голова `alembic downgrade -1` даёт Ambiguous walk), условное удаление `vector` только созданного миграцией расширения; тест миграционного roundtrip.
 - [x] 5.9 (Доп.) Прод-триггер `embedding_jobs.startup_backfill()` в lifespan Hub и Hub-обёртка `vector_store.text_nearest` (`EmbedderClient.text_vector`, `POST /text`); тесты и описание в design/API.
 - [x] 5.10 (Доп.) Защита `similarity_v2`/`vectors_v2` от NaN у вектора около среднего (missing/0 вместо `ValidationError`), восстановлены тесты геометрии/клиента/инсайтов и покрытие `health()`, смены model/dim между батчами, пустых/дублирующихся ключей.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после исправления блокеров).
+
+**Круг 1 (2 советника, read-only):**
+- Advisor A: FIX-FIRST — 1 блокер: admin GET (`/api/admin/users/{id}/taste`, `/taste/track`, `/taste/map`) через `taste_select/geometry_scores` вызывал `ensure_space` INSERT и `enqueue` INSERT, нарушая delta-спеку `system` «запросы MUST NOT изменять данные».
+- Advisor B: FIX-FIRST — 2 блокера: (1) `upsert_embeddings` писал в тот же active `space_id`, `publish_space` обновлял только digest, поэтому при частичном сбое успешные строки становились видны в активном пространстве, а 409 `stale_space` не был реализован; (2) в бэкфилле постоянная ошибка одного ключа бросала RuntimeError без continuation и навсегда останавливала весь бэкфилл. Также отмечены: `alembic downgrade -1` с merge-головы падал Ambiguous walk и требовал точной команды; безусловный `DROP EXTENSION vector` в downgrade; отсутствие прод-триггера бэкфилла и Hub `POST /text`; near-mean NaN в `similarity_v2`; потеря части покрытия удалёнными тестами.
+
+**Решение владельца:** исправить все четыре пункта в рамках change'а. Коммит `09080a9`:
+- pending-revision copy-on-write: запись только в pending-ревизию, публикация одной блокируемой транзакцией переключает `active_revision_id`/`snapshot_digest`, читатели видят только опубликованное; `EmbedderSpaceExpired` → 409 `stale_space`; миграция `l2b9a5f7d1c6` дополнена таблицами ревизий/ошибок; тесты частичного сбоя/конкурентной публикации/переключения;
+- `embedding_failures`: постоянные ошибки по ключу классифицируются и не блокируют остальные ключи/публикацию и не крутят бесконечный retry, транзиентные ретраятся, continuation/идемпотентность сохранены;
+- read-only путь для insights/taste/map и GET рекомендаций (нет INSERT/UPDATE/enqueue), тесты со spy-проверкой отсутствия записей;
+- задокументирована команда отката `alembic downgrade k1a8f4e6c0b5` (merge-голова не даёт `-1`), `DROP EXTENSION vector` условный;
+- добавлены стартовый триггер бэкфилла, Hub-обёртка `POST /text`, защита от NaN при векторе ≈ mean, восстановлены/расширены тесты геометрии/клиента/insights.
+
+**Re-check (независимый советник):** PASS. Подтверждено по цитатам: запись в pending-ревизию и атомарная публикация; 409 stale_space; permanent-ошибки в `embedding_failures` с дедупом и без бесконечного ретрая; GET-пути без записи (spy-тесты); миграция и документированный откат работают; гейты зелёные.
+
+**Отклонено/понижено:** «удаление тестов старого HTTP-контракта — потеря покрытия» → заменено тестами `test_embedder_client.py` и SQL-тестами `test_vector_store.py` + восстановленным `test_embedder_geometry.py`; «merge-голова требует линеаризации» → линеаризация переписала бы архивную миграцию, вместо этого документирован точный target отката.
+
+**Решения владельца:** (1) полный прогон с pgvector требует образа `pgvector/pgvector:pg17` — на стоковом Postgres 17 vector-тесты скипаются (98 skipped), в проверке воркера с pgvector-контейнером — 1242 passed / 74 skipped; CI/прод должен использовать pgvector-образ; (2) HNSW/ANN не вводится — exact scan достаточен по замерам (tolerance 1e-4), оптимизация полного скана на v2-запрос — P2; (3) очистка старых pending-ревизий/`embedding_failures` — P2 на будущее; (4) откат на in-process SQLite-хранилище embedder — план отката, не runtime-fallback.
+
+**Доказательства:** `pyright` 0, `ruff check`/`format --check` чисто; на свежей БД без pgvector — **1218 passed / 98 skipped**; на `pgvector/pgvector:pg17` — **1242 passed / 74 skipped**; `alembic upgrade head` → `downgrade k1a8f4e6c0b5` → `upgrade head`; `openspec validate --strict` valid; embedder-тесты (stateless `/v2/compute`, 410 на store-backed) — 30 passed / 3 skipped в образе с ffmpeg (report воркера). Task ids: pass 1 — `task_e7a09d98010f`, `task_70d5579e1795`; fix — `task_dd212ec210cc` (`09080a9`); re-check — `task_4e250c9ec9b5`.
+
+**Уверенность:** высокая. Изменило бы решение: скрытая мутация в GET или частично видимая pending-ревизия после публикации.
+
+**Ростер:** oracle + reviewer (pass 1); независимый re-check после фикса; фолбэков не было.
