@@ -1,6 +1,8 @@
 ## Context
 
-См. `proposal.md — Why`. Сейчас `embedder` хранит векторы и очередь в собственной БД (`items`), а Hub обращается к `/embed`, `/similarity`, `/vectors`, `/text` и `/v2/shadow`. Change «припаркован»: код не меняется. `skip_specs: true` — временный маркер, а не решение.
+См. `proposal.md — Why`. Сейчас `embedder` хранит векторы и очередь в собственной SQLite-БД (`items`: статусы `queued`/`running`/`done`/`error`, `vector` как float32 BLOB), а Hub обращается к `/embed`, `/similarity`, `/vectors`, `/text` и `/v2/*` (`hub/app/mixes/embedder.py`). `docker-compose.yml` поднимает `postgres:17` и отдельный сервис `embedder` (порт 8090 только в compose-сети, GPU, volume `embedder-data` под SQLite). Модель `MuQ-MuLan-large` даёт вектор размерности 512 (`embedder/app/models.py`), `FakeModel` в тестах — 32; геометрия v2 — центрированные residuals, weighted facets до 5 и негативы (`embedder/app/geometry.py`).
+
+Фаза 0–1 этого change'а выполнена: `skip_specs` снят, добавлены delta-спеки `recommendations` и `system`, зависимости/владелец и результаты исследования зафиксированы ниже. Код приложения, миграции и тесты в фазе 0–1 не менялись.
 
 ## Goals / Non-Goals
 
@@ -11,46 +13,124 @@
 
 **Non-Goals:**
 - Не менять алгоритм вкуса по смыслу.
-- Не реализовывать сейчас; не блокировать `navidrome-migration-*`.
+- Не блокировать `navidrome-migration-*`.
 - Не строить новый сервис.
+- Не мигрировать существующие векторы из SQLite: они пересчитываются бэкфиллом.
 
 ## Decisions
 
-### 1. Владелец и зависимость
+### 1. Владелец и зависимость (0.2)
 
-Владелец векторов — домен `recommendations`; очередь — Hub (`job kind` + `@handler`), embedder stateless по хранению. Зависимости: `1-postgres` (инстанс/базовые миграции), `2-storage` (URL/кэш), `3-catalog` (`uid`); расширение `vector` создаёт этот change. Выполнять после этапа 3.
+Владелец звуковых векторов, таблиц `embedding_spaces`/`embeddings`, геометрии вкуса и SQL-запросов похожести — домен `recommendations` (`hub/app/mixes/*`, `taste_*`, `wave`, smart shuffle). Очередь наполнения векторов — Hub (`jobs`: Postgres-таблица `jobs`, `enqueue` + `@handler`, `job kind embedding_backfill`). `embedder` — stateless-вычислитель без БД, очереди и постоянного хранения векторов.
+
+Зависимости change'а: `1-postgres` (инстанс Postgres и базовые миграции, Alembic; расширение `vector` создаёт этот change в задаче 2.1), `2-storage` (presigned URL/`/api/media/blob/<sha256>` и hot-cache для чтения аудио embedder'ом), `3-catalog` (`uid` трека и каталожные префиксы `dz:…`). Все три change'а из серии `navidrome-migration-*` уже заархивированы в `openspec/changes/archive/`; их зависимости считаются выполненными. Этот change не входит в серию и не блокирует этапы 0–7.
 
 ### 2. Схема
 
-`embedding_spaces(id, model, geometry_version, snapshot_digest, state, created_at)` с `UNIQUE(model, geometry_version)`; `geometry_version` бампается только при несовместимом изменении геометрии (расширение `vector` создаётся нефатально: при недоступности таблицы не создаются, звуковой признак деградирует до `sim: null`) и `embeddings(space_id FK→embedding_spaces.id, key text, track_uid, blob_sha256, model, vector, updated_at)`, где `key` — сырой ключ embedder (`dz:…`, `lib:<uid>`), `track_uid` — заполняется для `lib:<uid>`, NULL для `dz:`; `UNIQUE(space_id, key)`. `space_id` — неизменяемая идентичность (model + geometry_version); `snapshot_digest` — sha256 по длинам/ключам/float32-векторам, используется для 409 `stale_space` и публикуется атомарно. Запись идёт в pending-revision, `snapshot_digest` не входит в ключ строки, поэтому upsert не ротирует пространство. Индекс — HNSW/IVFFlat после замера.
+`embedding_spaces(id, model, geometry_version, snapshot_digest, state, created_at)` с `UNIQUE(model, geometry_version)`; `geometry_version` бампается только при несовместимом изменении геометрии (расширение `vector` создаётся нефатально: при недоступности таблицы не создаются, звуковой признак деградирует до `sim: null`) и `embeddings(space_id FK→embedding_spaces.id, key text, track_uid, blob_sha256, model, vector, updated_at)`, где `key` — сырой ключ embedder (`dz:…`, `lib:<uid>`), `track_uid` — заполняется для `lib:<uid>`, NULL для `dz:`; `UNIQUE(space_id, key)`. `space_id` — неизменяемая идентичность (model + geometry_version); `snapshot_digest` — sha256 по длинам/ключам/float32-векторам, используется для 409 `stale_space` и публикуется атомарно. Запись идёт в pending-revision, `snapshot_digest` не входит в ключ строки, поэтому upsert не ротирует пространство. Индекс — btree `(space_id, key)` для exact-выборок; HNSW/IVFFlat — только по решению из раздела 7 (для всего пространства, не для `sim` по списку кандидатов).
 
-### 3. Exact vs ANN
+### 3. pgvector на целевой версии Postgres (1.1)
 
-Текущая геометрия — центрированные residuals, weighted facets/negatives, PCA. ANN меняет результат, поэтому parity-тест сравнивает с tolerance, а не на равенство; exact scan остаётся fallback.
+- Целевой Postgres — 17 (`docker-compose.yml`: `postgres:17`). Проверка локального `weaver-test-pg` (`postgres:17`, PostgreSQL 17.12, aarch64): `pg_available_extensions` **не содержит** `vector` — стоковый образ расширение не поставляет, `CREATE EXTENSION vector` без него невозможен.
+- pgvector 1.0.0 (выпущен 2026-12-08) поддерживает Postgres 15+ (в 1.0.0 убрана поддержка PG 13/14); для PG 17 доступны образы `pgvector/pgvector:pg17` и `pgvector/pgvector:1.0.0-pg17` (Docker Hub, проверено). В изолированном временном контейнере `pgvector/pgvector:pg17` (PostgreSQL 17.12, aarch64, стенд не затрагивался) `CREATE EXTENSION vector` успешен, `extversion = 1.0.0`.
+- Решение по установке: для `docker-compose` заменить образ Postgres на `pgvector/pgvector:pg17` (тот же major 17, данные совместимы) либо установить расширение в внешний Postgres; миграция фазы 2.1 создаёт `vector` нефатально (проверка `pg_available_extensions`/savepoint; если расширения нет — таблицы не создаются, рекомендации деградируют до `sim: null`, `alembic upgrade head` не падает).
+- Лимиты размерности: тип `vector` хранит до 16 000 измерений, `halfvec` — до 16 000; индексы HNSW/IVFFlat для `vector` — до 2 000 измерений, для `halfvec` — до 4 000. Наша модель — 512 измерений, в лимиты индексов укладывается с запасом; `MAX_DIM=4096` в embedder не должен становиться размером индексируемой колонки без проверки (при размерности >2000 — `halfvec` или только exact scan).
+- Хранение: `vector(512)` занимает `4*512+8 = 2056` байт; замер на 10 000 строк показал таблицу `embeddings` ~28 МБ (с ключами и первичным индексом), HNSW/IVFFlat-индекс при параметрах по умолчанию — ~26 МБ. Оценка: 10k строк ~21 МБ векторов (~28 МБ таблица), 50k ~104 МБ (~140 МБ таблица), 200k ~415 МБ. Для `vector` с косинусной дистанцией `NULL` и нулевые векторы не индексируются — нулевые residuals остаются вне индекса, как в текущей геометрии.
+- Замечание по версии PG: pgvector 1.0.0 требует Postgres 17.3+ при сборке на старых 17.0–17.2 (у нас 17.12); в 1.0.0 включены iterative index scans по умолчанию и `probes = sqrt(lists)` для IVFFlat — это учитывается в замерах раздела 7.
 
-### 4. Stateless embedder
+### 4. Объём и скорость текущих запросов, целевые бюджеты (1.2)
+
+Ограничения из кода:
+- `embedder`: модель 512 (тестовая 32), `MAX_ITEMS = 5000` на запрос `/embed`, `/similarity`, `/vectors`, `/v2/*`.
+- «Микс дня»: в `similarity` отправляются `EMBED_CANDIDATES = 300` кандидатов (`build.py`), профиль ограничен `source_weights` — до 5000 positive и 5000 negative, facets до 5; ожидание новых векторов `mix_embed_wait_s = 180` с опросом раз в `mix_poll_s = 5`; на каждой сборке сейчас дополнительно отправляется `library_items()` (все треки библиотеки; лишнее — `Store.enqueue` пропускает известные).
+- «Моя волна»: `EMBED_NEW = 60` новых превью за refill, `VECTORS_TOP = 80` для центров сессии; smart shuffle: `CENTER_MAX = 200`; `/text`: `limit <= 500`; `MAX_DIM = 4096` в геометрии.
+- Очередь и векторы сейчас — одна SQLite-таблица `items` в сервисе embedder; ключ — `lib:<uid>` или `dz:<id>`, `vector` — float32 BLOB (2048 байт на 512-мерный вектор).
+
+Замеры (синтетика 512 измерений, кластерная структура близкая к 5 facets, numpy 2.6.0 на aarch64; pgvector/pgvector:pg17 1.0.0, PostgreSQL 17.12; это ориентир, не продовый корпус):
+
+| Операция | Замер |
+|---|---|
+| v2 similarity: 300 кандидатов × 3 facet-центра × 200 негативов (numpy, без HTTP/SQLite) | медиана 0.52 мс |
+| v2 profile (k-means facets) | 500 позитивов — 6.6 мс; 1500 — 28 мс; 5000 — 96 мс |
+| exact top-50 по всему пространству, 10k × 512 (numpy) | 1.8 мс |
+| exact top-50 по всему пространству, 50k × 512 (numpy) | 7.2 мс |
+| exact SQL `ORDER BY vec <=> q LIMIT 50`, 10k × 512, seq scan (pgvector) | 17.4 мс (прогрев) |
+| HNSW (m=16, ef_construction=64), 10k: build / индекс / запрос | 3.9 с / 26 МБ / 1.6–1.8 мс |
+| IVFFlat (lists=10), 10k: build / индекс / запрос | 0.25 с / 26 МБ / 0.5–17 мс |
+
+Вывод: текущие запросы похожести ограничены списками ключей (≤5000), а не полным перебором всей библиотеки; на 10–50k векторов exact-выборка укладывается в десятки миллисекунд, узкое место — ожидание GPU/embedder и HTTP, а не SQL. Целевые бюджеты (сервер Hub, p95, без учёта холодного старта GPU):
+- `similarity`/`vectors` по списку ключей (≤5000): server-side SQL ≤ 50 мс, API-вызов (включая сеть) ≤ 100 мс;
+- `profile` (facets) при типичном профиле 500–1500 треков: ≤ 300 мс; при 5000: ≤ 500 мс;
+- поиск top-K по всему пространству: exact ≤ 100 мс на 10k и ≤ 250 мс на 50k; при превышении — HNSW-путь ≤ 50 мс;
+- сборка микса/волны: не хуже текущей, `mix_embed_wait_s` (180 с) и `wave_wait_s` (8 с) не увеличиваются; бэкфилл идёт фоном и не блокирует пользовательские запросы.
+- Бэкфилл: ориентир производительности GPU-модели ~14 песен/с (комментарий `EMBEDDER_BATCH`/README); 10k треков — ~12 мин GPU-времени, 50k — ~1 ч; очередь Hub батчами (см. раздел 6) с фоновым приоритетом.
+
+### 5. Деградация и fallback без pgvector (1.3)
+
+Отдельного постоянного fallback-хранилища (вторая SQLite-БД, in-process store или dual-write) **не вводим**. Если расширение `vector`/таблицы отсутствуют или недоступны, звуковой признак отключается: `sim` остаётся `nullable`, рекомендации, «Микс дня», «Моя волна» и smart shuffle работают без звукового сходства (`sim: null`), ошибка не прерывает сборку; административная карта вкуса возвращает `available: false` с причиной `pgvector_unavailable`, остальные отчёты работают. Это уже соответствует базовому требованию `recommendations: Работа без embedder` и расширено delta-спекой (pgvector/пустое/устаревшее пространство). Причина решения: второе хранилище вернуло бы состояние вне Postgres и нарушило бы воспроизводимость и единственного владельца (`recommendations`); ценность звукового признака опциональна. `migration` с расширением нефатальна; `embedding_backfill` при недоступном pgvector завершается без шторма ретраев (PermanentError/пропуск), а на время перехода откат — вернуть код к in-process SQLite-хранилищу embedder и пересчитать векторы бэкфиллом (не runtime-fallback и не перенос данных).
+
+### 6. Очередь векторов в Hub и граница транзакции записи (1.4)
+
+- Очередь переносится в существующую очередь Hub: `jobs` (Postgres) + `enqueue()` + `@handler("embedding_backfill")`; обработчик регистрируется рядом с `mix_build`/`import_*` в домене `recommendations` (новый модуль, например `hub/app/mixes/embedding_store.py`/`embedding_jobs.py` — имя модуля не контракт). Job kind стабильный: `embedding_backfill`. Payload: пространство/модель/`geometry_version`, список ключей или режим сканирования отсутствующих, размер батча; задания батчируются (ориентир ≤64 ключей или ограничение по времени), чтобы не занимать воркер на минуты; если работа осталась — обработчик ставит следующее задание (continuation). Приоритет фоновый (`< 0`, рядом с `PRIORITY_IMPORT`), чтобы не отбирать последний слот у пользовательских запросов; дедупликация queued-заданий по kind/space/key — как у `mix_sync`/`download_item`.
+- Пользовательские пути (`mix`, `wave`, `smart`, `taste_*`) не ждут бэкфилл: при отсутствии вектора кандидат получает `sim: null`, а недостающие ключи ставятся в `embedding_backfill` (для микса/волны/смарта — небольшие пачки, как сейчас `EMBED_NEW=60`/`CENTER_MAX=200`). `mix_build` сохраняет ограниченное ожидание `mix_embed_wait_s`.
+- `embedder` **не хранит** ни очередь, ни векторы: его SQLite `items` и `/embed`-enqueue удаляются/заменяются на stateless-вычисление «аудио/URL → вектор»; `/embed/{key}` и остальные store-backed пути на время перехода обслуживает Hub/store; `POST /embed` помечается deprecated и удаляется после перехода. Проверка фазы 3 — отсутствие SQLite-файла/таблицы `items` в образе и отсутствие соединения embedder с Postgres.
+- Граница транзакции записи:
+  1. Очередь сама ведёт статусы job в своих коротких транзакциях (`_claim`, `_finish`).
+  2. Вычисление вектора — HTTP-вызов embedder (скачивание/декодирование/GPU) **вне транзакции и вне сессии БД**: никаких открытых транзакций и блокировок на время медленного вызова; таймаут HTTP ограничен.
+  3. Запись каждого готового вектора/батча — короткая отдельная транзакция `INSERT ... ON CONFLICT (space_id, key) DO UPDATE` с `blob_sha256`, `model`, `updated_at`. Идемпотентность — по `(key, blob_sha256, model)`, не по URL (presigned URL меняется) и не по `space_id`; повторная запись не создаёт новое пространство и не плодит ряды.
+  4. Создание/чтение `embedding_spaces` — короткая транзакция; `snapshot_digest` и переключение активной ревизии публикуются **атомарно одной транзакцией** только после успешной записи всех нужных векторов ревизии. Частичный сбой (ошибка embedder/БД на части ключей) оставляет активным предыдущее пространство и не публикует частичную ревизию; повторный запуск после падения переиспользует закоммиченные ряды (upsert идемпотентен), незакоммиченное откатывается.
+  5. Потребители пиннят `space_id` на время расчёта; при смене пространства получают 409 `stale_space`, пересобирают профиль один раз и не смешивают координаты. Ошибки API — JSON `{"detail": "<русское сообщение>"}`; ошибки фоновой задачи ретраятся очередью с backoff до `max_attempts`, `PermanentError` — без ретраев; частичный сбой логируется.
+
+### 7. Exact scan против ANN: выбор и tolerance parity (1.5)
+
+Замеры pgvector 1.0.0 на 10k × 512 (точный seq scan vs индексы) и recall@50:
+
+| Путь | Задержка запроса | recall@50 | Комментарий |
+|---|---|---|---|
+| exact seq scan | 17.4 мс | 1.00 | полный перебор 10k, без индекса |
+| HNSW `ef_search=40` | 1.6 мс | 0.90 (45/50) | build 3.9 с, 26 МБ |
+| HNSW `ef_search=100` | 1.8 мс | 0.98 (49/50) | build 3.9 с, 26 МБ |
+| IVFFlat `lists=10, probes=1` | 0.5 мс | 0.38 (19/50) | build 0.25 с; нужны данные для обучения |
+| IVFFlat `lists=10, probes=3` | 0.8 мс | 0.70 (35/50) | default probes в 1.0.0 = sqrt(lists) |
+| IVFFlat `lists=10, probes=10` | 17.2 мс | 1.00 (50/50) | сканирует все списки, выгоды нет |
+
+Сравнение float32-значений pgvector (`1 - (vec <=> q)`) с float64 numpy-косинусом на тех же top-50: max abs diff `2.9e-7`, среднее `7.6e-8`.
+
+**Выбор:** основной путь `sim`, профилей и рекомендаций — **exact scan** в SQL по `space_id` и явному списку ключей (`key = ANY(...)`), с btree-индексом `(space_id, key)` и без ANN-индекса для этих запросов. Причины: запросы и так ограничены списками ключей (≤5000 кандидатов/профиля/негативов, facets ≤5), exact scan не зависит от размера всей библиотеки, даёт полный parity без потери recall и укладывается в бюджеты 1.2; ANN на таких выборках не даёт выигрыша, а на полном пространстве при 10k HNSW экономит ~15 мс, но теряет 2–10 % recall. HNSW (`m=16, ef_construction=64`, `ef_search=100`, при необходимости iterative scan) допускается только как отдельный путь для поиска по **всему** пространству без списка ключей (`/text`, подбор ближайших соседей) и только при превышении порога (ориентир: >100k векторов или p95 exact > 50 мс), с exact fallback. IVFFlat отклонён: требует данных для обучения, нестабильный recall при малом числе probes и фактически превращается в exact при `probes = lists`. Индекс HNSW создаётся после наполнения/на пустой таблице допустим (в отличие от IVFFlat); при размерности >2000 — `halfvec` или отказ от индекса.
+
+**Tolerance parity-теста:**
+- Exact SQL против прежнего in-process расчёта: абсолютная разница каждого `sim`/косинуса/`pos`/`neg` ≤ `1e-4` (наблюдаемое расхождение float32 против float64 — <3e-7, запас на центрирование, нормализацию и агрегацию). Порядок ключей с разницей score > `1e-4` должен совпадать детерминированно; пары с разницей ≤ `1e-4` считаются ничьей и могут переставляться. `missing`-множества MUST совпадать точно; `space_id`/`model`/`geometry_version` и `snapshot_digest` — точно (без tolerance).
+- Если позже включается HNSW-путь для всего пространства: `recall@50 ≥ 0.95` при `ef_search ≥ 100` (на 10k получено 0.98), абсолютная разница score против exact ≤ `0.01`, p95 ≤ 50 мс; при невыполнении — поднять `ef_search`/включить iterative scan или вернуться на exact.
+- Parity-тест на фикстурах: сравнивать top-k и scores для v1 и v2 (facets, negatives, отсутствующие ключи) с указанными допусками; тест деградации — при отсутствии `vector`/пространства `sim is None` и сборка не падает.
+
+### 8. Stateless embedder
 
 Embedder принимает аудио/URL и возвращает вектор; запись/чтение — в Postgres. Очередь — Hub job kind `embedding_backfill`; `/v2/profile|similarity|vectors|project` — контракт Hub; `/text`, `/embed/{key}`, `/vectors`, `/similarity`, `/v2/shadow` — временно обслуживаются Hub/read-only store, `POST /embed` становится deprecated (enqueue переезжает в Hub) и удаляется вместе с переходным периодом. Владелец store-backed путей на время перехода — Hub (`recommendations`); embedder не читает хранилище. Idempotency key — `(key, blob_sha256, model)`, не URL и не `space_id`: presigned URL меняется на каждый вызов, а digest зависит от самих записей. Ошибки — русский `detail`, ретрай с backoff, частичный сбой не публикует revision.
 
-### 5. Деградация
-
-Если pgvector недоступен, звуковой признак отключается (`sim: null`), рекомендации работают без него. Это фиксируется delta-спекой `recommendations` после снятия `skip_specs`.
-
 ## Risks / Trade-offs
 
-- [ANN меняет результаты] → tolerance-тест и exact fallback.
-- [Дублирование v1/v2] → переходный период ограничен.
-- [pgvector недоступен] → деградация без звукового признака.
+- [ANN меняет результаты] → основной путь exact scan; HNSW только для полного пространства с recall-порогом и exact fallback; tolerance зафиксирован в разделе 7.
+- [Дублирование v1/v2] → переходный период ограничен; store-backed пути обслуживает Hub.
+- [pgvector недоступен] → нефатальная миграция и деградация без звукового признака (`sim: null`).
+- [Образ `postgres:17` без расширения] → перейти на `pgvector/pgvector:pg17` или установить расширение во внешнем Postgres; в тестовой среде расширение должно быть доступно (иначе тесты деградации/миграции проверяют ветку без `vector`).
+- [Долгий GPU-бэкфилл] → батчи, фоновый приоритет, continuation-задания, идемпотентный upsert; пользовательские запросы не ждут бэкфилл.
 
 ## Migration Plan
 
-1. Снять `skip_specs`, добавить delta-спеки.
-2. Замерить и выбрать exact/ANN.
-3. Добавить схему/индекс и атомарную публикацию `snapshot_digest`.
-4. Перевести embedder и Hub; сохранить `/v2/*`.
-5. Пересчитать векторы бэкфиллом и прогнать parity-тесты.
-6. Откат — вернуть in-process-хранилище.
+1. (Выполнено) Снять `skip_specs`, добавить delta-спеки `recommendations` и `system`; зафиксировать зависимости/владельца и результаты исследования 1.1–1.5.
+2. Добавить нефатальную миграцию `vector`/таблиц и btree-индекс; проверить `alembic upgrade head`/downgrade и ветку без расширения; при необходимости — образ `pgvector/pgvector:pg17`.
+3. Реализовать хранилище и `embedding_backfill` в Hub (`recommendations`): очередь `jobs`, идемпотентный upsert, атомарная публикация `snapshot_digest`, границы транзакций из раздела 6.
+4. Перевести embedder в stateless-режим (удалить SQLite-очередь/хранение, deprecated `POST /embed`) и перевести профили/миксы/волну/смарт на SQL-похожесть; сохранить `/v2/*` и переходные внутренние пути.
+5. Пересчитать векторы бэкфиллом (не миграция данных), прогнать parity-тесты с tolerance из раздела 7 и деградацию без pgvector.
+6. Откат — вернуть код к in-process SQLite-хранилищу embedder; векторы пересчитываются бэкфиллом.
 
 ## Open Questions
 
-- Exact или ANN (решается в 1.5).
+Нет открытых вопросов по фазе 0–1: exact scan выбран основным, HNSW — условный путь для всего пространства, tolerance зафиксирован. Порог включения HNSW (>100k или p95 exact > 50 мс) уточняется по замерам на реальном корпусе в фазе 2–5.
+
+## Sources
+
+- pgvector README (установка, Postgres 15+, HNSW/IVFFlat, лимиты размерности, типы, параметры): https://github.com/pgvector/pgvector
+- pgvector CHANGELOG (1.0.0 от 2026-12-08, поддержка Postgres 15+, изменения defaults): https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md
+- Образы pgvector для Postgres 17 (`pg17`, `1.0.0-pg17`): https://hub.docker.com/r/pgvector/pgvector/tags
+- Локальная проверка: `weaver-test-pg` (`postgres:17`, PostgreSQL 17.12) — расширения `vector` нет; временный контейнер `pgvector/pgvector:pg17` — PostgreSQL 17.12, `vector 1.0.0`; замеры выполнены на синтетике 10k × 512, стенд не изменялся.

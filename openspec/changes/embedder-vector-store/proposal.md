@@ -4,7 +4,7 @@
 
 ## What Changes
 
-> Change «на будущее»: не входит в серию `navidrome-migration-*` и не запланирован к реализации. Зависит от `1-postgres` (инстанс и базовые миграции; расширение `vector` создаёт этот change, задача 2.1), `2-storage` (URL/кэш) и `3-catalog` (`uid`); выполнять после этапа 3. `skip_specs: true` — временный маркер «припарковано», а не решение: перед реализацией снять его и добавить delta-спеки `recommendations` и `system`.
+> Change «на будущее»: не входит в серию `navidrome-migration-*`. Зависит от `1-postgres` (инстанс Postgres и базовые миграции; расширение `vector` создаёт этот change, задача 2.1), `2-storage` (URL/кэш блобов для embedder) и `3-catalog` (`uid` трека и каталожные префиксы `dz:…`); выполнять после этапа 3. Все три зависимости уже заархивированы в `openspec/changes/archive/`, то есть являются выполненными предпосылками, а не открытыми change'ами. Владелец векторов — домен `recommendations`; очередь векторов — Hub (`job kind embedding_backfill` + `@handler`), embedder остаётся stateless по хранению и очереди. Фаза 0–1 (рамки и исследование) выполнена, проектные решения зафиксированы в `design.md`.
 
 - Добавить `pgvector` (нефатально) и таблицы пространств/векторов с версионированием.
 - Перевести `embedder` в stateless-режим: он считает вектор, а хранит и ищет Postgres.
@@ -16,19 +16,19 @@
 
 ### New Capabilities
 
-Пока не объявляются: change зарезервирован как будущая работа. `skip_specs: true` — временный маркер; перед реализацией MUST снять его и добавить delta-спеки `recommendations` (деградация/`sim`) и `system` (карта вкуса).
+Новые capabilities не объявляются.
 
 ### Modified Capabilities
 
-- `recommendations`: деградация без pgvector и `sim`.
-- `system`: карта вкуса и причина недоступности звукового признака.
+- `recommendations`: деградация без embedder и pgvector, `sim: null`; хранение звуковых векторов в Postgres (пространства, идемпотентность, очередь в Hub, частичный сбой бэкфилла).
+- `system`: карта вкуса и причина недоступности звукового признака, включая недоступность pgvector.
 
 ## Impact
 
-- Postgres: расширение `vector`, новые таблицы, индексы; миграция обязательна.
-- Embedder: API и хранение; возможна деградация без pgvector.
-- Recommendations: `mixes/*`, `taste_*`, `wave`; владелец векторов — `recommendations`.
-- Очередь векторов: Hub (`job kind embedding_backfill` + `@handler`); embedder остаётся stateless по хранению. Граница транзакции записи вектора фиксируется в design.
+- Postgres: расширение `vector` (нефатально), новые таблицы `embedding_spaces` и `embeddings`, индексы; миграция обязательна. Целевой образ Postgres 17 — `pgvector/pgvector:pg17` или установка расширения в внешний Postgres; базовый `postgres:17` расширение не содержит.
+- Embedder: API и хранение; он перестаёт хранить SQLite-очередь `items` и векторы; без pgvector возможна деградация.
+- Recommendations (`mixes/*`, `taste_*`, `wave`, smart shuffle): владелец векторов и SQL-запросов похожести — этот домен; `sim` остаётся nullable.
+- Очередь векторов: Hub (`job kind embedding_backfill` + `@handler`, Postgres `jobs`); embedder остаётся stateless по хранению. Граница транзакции записи вектора зафиксирована в `design.md`: HTTP/GPU-вызов вне транзакции, короткий upsert на вектор/пачку, атомарная публикация `snapshot_digest` отдельно; частичный сбой не публикует ревизию.
 - Зависит от `1-postgres`, `2-storage`, `3-catalog`; не блокирует 0–7.
-- Обратная совместимость: `/v2/profile|similarity|vectors|project` — контракт Hub; `/text`, `/embed/{key}`, `/v2/shadow` — внутренние и сохраняются на время перехода. Векторы не мигрируются, а пересчитываются бэкфиллом; откат — вернуть in-process-хранилище.
-- Проверка (будущая): `pytest`, `ruff`, миграция, замер похожести.
+- Обратная совместимость: `/v2/profile|similarity|vectors|project` — контракт Hub; `/text`, `/embed/{key}`, `/similarity`, `/vectors`, `/v2/shadow` — внутренние и сохраняются на время перехода. `POST /embed` становится deprecated (enqueue переезжает в Hub) и удаляется после переходного периода. Векторы не мигрируются, а пересчитываются бэкфиллом; откат — вернуть in-process-хранилище.
+- Проверка (будущая): `pytest`, `ruff`, `pyright`, миграция `upgrade`/`downgrade`, бэкфилл и parity-тест похожести с зафиксированным tolerance; `openspec validate embedder-vector-store --strict`.
