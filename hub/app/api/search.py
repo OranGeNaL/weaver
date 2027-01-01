@@ -7,13 +7,21 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import listen, rate_limits
 from app.api.library import track_out
-from app.api.schemas import ProviderSearchOut, SearchHistoryIn, SearchHistoryOut, SearchOut, SearchTracksOut
+from app.api.schemas import (
+    ProviderSearchOut,
+    SearchHistoryIn,
+    SearchHistoryOut,
+    SearchOut,
+    SearchTracksOut,
+    SpotifyLinkOut,
+)
 from app.auth import current_user
 from app.candidate_tokens import with_token
 from app.catalog.models import CatalogTrack, SearchResults
@@ -27,6 +35,7 @@ from app.matching.select import rank_candidates
 from app.models import SearchHistory, Track, User, utcnow
 from app.providers.base import TrackQuery
 from app.services import svc
+from app.spotify_public import SpotifyPublicError
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/search", tags=["search"])
@@ -164,6 +173,30 @@ async def search_tracks(
         log.warning("deezer search page failed: %r", e)
         raise HTTPException(502, "Каталог Deezer недоступен") from e
     return SearchTracksOut(tracks=await annotate_tracks(s, _unique(tracks), user.id), next_offset=nxt)
+
+
+@router.get("/spotify-link", response_model=SpotifyLinkOut)
+async def search_spotify_link(
+    response: Response,
+    url: str = Query(default=""),
+    user: User = Depends(current_user),
+):
+    """Public Spotify track/album/playlist link → normalized metadata (no Spotify API, no audio)."""
+    cfg = get_settings().cfg.security
+    await rate_limits.enforce(f"search:{user.id}", cfg.search_limit, cfg.search_window_s)
+    if not url or len(url) > 2048:
+        return JSONResponse(
+            {"detail": "Некорректная ссылка Spotify"}, status_code=400, headers={"Cache-Control": "no-store"}
+        )
+    resolver = svc.spotify
+    if resolver is None:
+        return JSONResponse({"detail": "Spotify недоступен"}, status_code=502, headers={"Cache-Control": "no-store"})
+    try:
+        out = await resolver.resolve(url)
+    except SpotifyPublicError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status_code, headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+    return out
 
 
 @router.get("/providers", response_model=ProviderSearchOut)

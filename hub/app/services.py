@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from app.catalog.deezer import DeezerClient
     from app.catalog.hitmoz_catalog import HitmozCatalog
     from app.catalog.musicbrainz import MusicBrainzClient
+    from app.spotify_public import SpotifyResolver
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,9 @@ class Services:
         self.deezer: DeezerClient | None = None
         self.hitmoz_catalog: HitmozCatalog | None = None
         self.musicbrainz: MusicBrainzClient | None = None
+        from app.spotify_public import SpotifyResolver
+
+        self.spotify: SpotifyResolver | None = SpotifyResolver()
 
     def start(self) -> None:
         from app.catalog.deezer import DeezerClient
@@ -53,6 +57,9 @@ class Services:
         self.deezer = DeezerClient(cfg.catalog)
         self.hitmoz_catalog = HitmozCatalog(hitmoz)
         self.musicbrainz = MusicBrainzClient(cfg.catalog)
+        from app.spotify_public import SpotifyResolver
+
+        self.spotify = SpotifyResolver()
 
     async def stop(self) -> None:
         for p in self.providers.values():

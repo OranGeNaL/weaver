@@ -1,0 +1,142 @@
+{
+ "props": {
+  "pageProps": {
+   "state": {
+    "data": {
+     "entity": {
+      "type": "track",
+      "name": "原子崩し",
+      "uri": "spotify:track:2hhGjYncdykHxnxuqMURnN",
+      "id": "2hhGjYncdykHxnxuqMURnN",
+      "title": "原子崩し",
+      "artists": [
+       {
+        "name": "KISIDA KYODAN & THE AKEBOSI ROCKETS",
+        "uri": "spotify:artist:1zPnpAM7fGFr7pl8OSNvak"
+       }
+      ],
+      "releaseDate": {
+       "isoString": "2026-10-17T00:00:00Z"
+      },
+      "duration": 207995,
+      "isPlayable": true,
+      "playabilityReason": "PLAYABLE",
+      "isExplicit": false,
+      "isNineteenPlus": false,
+      "contentRatings": {
+       "labels": []
+      },
+      "audioPreview": {
+       "url": "https://p.scdn.co/mp3-preview/5cc31e3f0691ad96b90052ade3d014c66bc7198c"
+      },
+      "isMusicVideo": false,
+      "hasVideo": false,
+      "videoPreview": null,
+      "videoThumbnailImage": null,
+      "relatedEntityUri": "spotify:artist:1zPnpAM7fGFr7pl8OSNvak",
+      "visualIdentity": {
+       "backgroundBase": {
+        "alpha": 255,
+        "blue": 0,
+        "green": 96,
+        "red": 0
+       },
+       "backgroundTintedBase": {
+        "alpha": 255,
+        "blue": 0,
+        "green": 59,
+        "red": 0
+       },
+       "textBase": {
+        "alpha": 255,
+        "blue": 255,
+        "green": 255,
+        "red": 255
+       },
+       "textBrightAccent": {
+        "alpha": 255,
+        "blue": 255,
+        "green": 255,
+        "red": 255
+       },
+       "textSubdued": {
+        "alpha": 255,
+        "blue": 171,
+        "green": 216,
+        "red": 175
+       },
+       "image": [
+        {
+         "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e0261724ee84feda2e70b604e66",
+         "maxHeight": 300,
+         "maxWidth": 300
+        },
+        {
+         "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000485161724ee84feda2e70b604e66",
+         "maxHeight": 64,
+         "maxWidth": 64
+        },
+        {
+         "url": "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b27361724ee84feda2e70b604e66",
+         "maxHeight": 640,
+         "maxWidth": 640
+        }
+       ]
+      }
+     },
+     "embeded_entity_uri": "spotify:track:2hhGjYncdykHxnxuqMURnN",
+     "defaultAudioFileObject": {
+      "passthrough": "NONE"
+     }
+    },
+    "settings": {
+     "rtl": false,
+     "session": {
+      "accessToken": "BQA9imr1z7Z-iVZAX0srTVXTG72EruU3jLOm-PB8TWreUG4QFOQg0NCfy32wrsZMpYS5w0A4y-uuWLUZEWux3Mo2suoYKWBYUaWrevVABSEsUu1k6dPKt0d3Q5MZ2XtU_FBalzf8RX0BV7ER",
+      "accessTokenExpirationTimestampMs": 1798833730872,
+      "isAnonymous": true
+     },
+     "entityContext": "track",
+     "clientId": "ab9ad0d96a624805a7d51e8868df1f97",
+     "isMobile": false,
+     "isSafari": false,
+     "isIOS": false,
+     "isTablet": false,
+     "isVideoEmbed": false,
+     "isDarkMode": false
+    },
+    "machineState": {
+     "initialized": false,
+     "showOverflowMenu": false,
+     "playbackMode": "unknown",
+     "currentPreviewTrackIndex": 0,
+     "platformSupportsEncryptedContent": false
+    }
+   },
+   "config": {
+    "correlationId": "ad91b6e9fd7f22631ce6bae0277c727a",
+    "clientId": "ab9ad0d96a624805a7d51e8868df1f97",
+    "restrictionId": "",
+    "strings": {
+     "en": {
+      "translation": {}
+     }
+    },
+    "locale": "en"
+   },
+   "_sentryTraceData": "a35062aff07088a1f68c8b4b2123b84f-5def0f90f8c7e587",
+   "_sentryBaggage": "sentry-environment=production,sentry-release=4a6c9f08558d283754162529aa8f75f1d85c5d92,sentry-public_key=4cc707ab12ea4779b417479c0550a5cb,sentry-trace_id=a35062aff07088a1f68c8b4b2123b84f,sentry-org_id=22381"
+  },
+  "__N_SSP": true
+ },
+ "page": "/track/[id]",
+ "query": {
+  "id": "2hhGjYncdykHxnxuqMURnN"
+ },
+ "buildId": "2f8e287e-97d4-44a3-b203-49736a9fa22d",
+ "assetPrefix": "https://embed-cdn.spotifycdn.com",
+ "isFallback": false,
+ "isExperimentalCompile": false,
+ "gssp": true,
+ "scriptLoader": []
+}

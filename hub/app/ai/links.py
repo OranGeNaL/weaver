@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from collections import Counter
@@ -23,8 +22,24 @@ from yt_dlp.utils import DownloadError, ExtractorError
 
 from app.ai.extract import ExtractedItem, Extraction, ExtractionContext
 from app.net import make_client, proxy_for_domains
-from app.net_guard import EgressError, safe_request
+from app.net_guard import EgressError
 from app.providers.ytdlp import YOUTUBE_PROXY_DOMAINS
+from app.spotify_public import (
+    SpotifyPublicError,
+    SpotifyRef,
+    SpotifyShortLink,
+    fetch_embed_page,
+    normalize_spotify_ref,
+    parse_spotify_ref,
+    resolve_short_link,
+    spotify_entity,
+)
+from app.spotify_public import (
+    UnsupportedSpotifyLink as PublicUnsupportedSpotifyLink,
+)
+from app.spotify_public import (
+    spotify_next_data as public_spotify_next_data,
+)
 
 log = logging.getLogger(__name__)
 
@@ -35,9 +50,6 @@ _YANDEX_HOST_RE = re.compile(r"^(?:www\.|m\.)?music\.yandex\.[a-z]{2,3}$")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _YANDEX_PLAYLIST_ID_RE = re.compile(rf"^(?:[a-z]{{2}}\.)?{_UUID}$", re.I)
 _YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be"}
-_SPOTIFY_RE = re.compile(r"^/(?:intl-[a-z-]+/)?(?:embed/)?(playlist|album|track)/([A-Za-z0-9]{10,})", re.I)
-_SPOTIFY_URI_RE = re.compile(r"^spotify:(playlist|album|track):([A-Za-z0-9]{10,})$")
-_NEXT_DATA_RE = re.compile(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _URL_RE = re.compile(r"(?:https?://|spotify:)\S+", re.I)
 
 _YT_CHANNEL_SUFFIX_RE = re.compile(r"\s*-\s*(?:Topic|Тема)\s*$", re.I)
@@ -88,8 +100,14 @@ def _join_names(names: list[str | None]) -> str:
 async def extract_from_link(url: str) -> Extraction:
     """Read the track list behind a link. Raises UnsupportedLink (or its subclass LinkFetchError)."""
     raw = find_url(url) or (url or "").strip()
-    if m := _SPOTIFY_URI_RE.match(raw):
-        return await _spotify(m.group(1).lower(), m.group(2))
+    if raw.lower().startswith("spotify:"):
+        try:
+            parsed = parse_spotify_ref(raw)
+        except PublicUnsupportedSpotifyLink as e:
+            raise UnsupportedLink() from e
+        if isinstance(parsed, SpotifyRef):
+            return await _spotify(parsed.kind, parsed.id)
+        raise UnsupportedLink()
     if "://" not in raw:
         raw = "https://" + raw
     p = urlparse(raw)
@@ -98,10 +116,18 @@ async def extract_from_link(url: str) -> Extraction:
         return await _yandex(p.path)
     if host in _YT_HOSTS:
         return await _youtube(raw, p)
-    if host in {"open.spotify.com", "play.spotify.com"} and (m := _SPOTIFY_RE.match(p.path)):
-        return await _spotify(m.group(1).lower(), m.group(2))
-    if host in {"spotify.link", "spotify.app.link"}:
-        return await _spotify_short(raw)
+    if host in {"open.spotify.com", "play.spotify.com", "spotify.link", "spotify.app.link"}:
+        normalized = raw
+        if host == "play.spotify.com":
+            normalized = raw.replace("play.spotify.com", "open.spotify.com", 1)
+        try:
+            parsed = parse_spotify_ref(normalized)
+        except PublicUnsupportedSpotifyLink as e:
+            raise UnsupportedLink() from e
+        if isinstance(parsed, SpotifyRef):
+            return await _spotify(parsed.kind, parsed.id)
+        if isinstance(parsed, SpotifyShortLink):
+            return await _spotify_short(parsed.url)
     raise UnsupportedLink()
 
 
@@ -353,13 +379,10 @@ async def _youtube(url: str, p: Any) -> Extraction:
 
 
 def spotify_next_data(html: str) -> dict:
-    m = _NEXT_DATA_RE.search(html or "")
-    if not m:
-        raise LinkFetchError("Spotify: не удалось прочитать страницу")
     try:
-        return json.loads(m.group(1))
-    except json.JSONDecodeError as e:
-        raise LinkFetchError("Spotify: не удалось прочитать страницу") from e
+        return public_spotify_next_data(html)
+    except SpotifyPublicError as e:
+        raise LinkFetchError(str(e)) from e
 
 
 def _spotify_artists(subtitle: str | None) -> str:
@@ -370,27 +393,35 @@ def _spotify_artists(subtitle: str | None) -> str:
 def spotify_extraction(data: dict) -> Extraction:
     """`__NEXT_DATA__` of an open.spotify.com/embed/... page → Extraction."""
     try:
-        ent = data["props"]["pageProps"]["state"]["data"]["entity"]
-    except (KeyError, TypeError) as e:
-        raise LinkFetchError("Spotify: страница не содержит треков (изменился формат?)") from e
+        ent = spotify_entity(data)
+    except SpotifyPublicError as e:
+        raise LinkFetchError(str(e)) from e
     etype = ent.get("type")
-    name = (ent.get("name") or ent.get("title") or "").strip() or None
-    if etype == "track":
-        artist = _join_names([a.get("name") for a in ent.get("artists") or []]) or _spotify_artists(ent.get("subtitle"))
-        duration = fmt_duration((ent.get("duration") or 0) / 1000)
+    kind = etype if etype in ("track", "album", "playlist") else "playlist"
+    try:
+        normalized = normalize_spotify_ref(kind, ent)
+    except SpotifyPublicError as e:
+        raise LinkFetchError(str(e)) from e
+    name = normalized.title or None
+    if kind == "track":
+        first = normalized.tracks[0] if normalized.tracks else None
+        artist = (
+            (first.artist if first is not None else "")
+            or _join_names([a.get("name") for a in ent.get("artists") or []])
+            or _spotify_artists(ent.get("subtitle"))
+        )
+        duration = fmt_duration(first.duration_s if first is not None else None)
         item = ExtractedItem(artist_raw=artist, title_raw=name or "", duration=duration, conf=1.0)
         return Extraction(source_app="spotify", page_type="other", items=[item] if item.title_raw else [])
-    album_mode = etype == "album"
+    album_mode = kind == "album"
     items: list[ExtractedItem] = []
-    for t in ent.get("trackList") or []:
-        if t.get("entityType", "track") != "track" or not t.get("title"):
-            continue
+    for t in normalized.tracks:
         items.append(
             ExtractedItem(
-                artist_raw=_spotify_artists(t.get("subtitle")),
-                title_raw=t["title"],
+                artist_raw=t.artist,
+                title_raw=t.title,
                 album_raw=name if album_mode else None,
-                duration=fmt_duration((t.get("duration") or 0) / 1000),
+                duration=fmt_duration(t.duration_s),
                 conf=1.0,
             )
         )
@@ -411,19 +442,16 @@ _SPOTIFY_SHORT_HOSTS = ("spotify.link", "spotify.app.link", "open.spotify.com")
 
 
 async def _spotify(kind: str, sid: str) -> Extraction:
-    url = f"https://open.spotify.com/embed/{kind}/{sid}"
     try:
         async with _http_client() as client:
             if client.headers.get("Accept-Language") is None:
                 client.headers["Accept-Language"] = "en"
-            resp = await safe_request(client, "GET", url, allow_hosts=_SPOTIFY_HOSTS)
+            html = await fetch_embed_page(client, cast(Any, kind), sid)
+    except SpotifyPublicError as e:
+        raise LinkFetchError(str(e)) from e
     except Exception as e:  # network errors of any kind → user-facing message
         raise LinkFetchError(f"Spotify недоступен: {e}") from e
-    if resp.status_code == 404:
-        raise LinkFetchError("Spotify: не найдено (ссылка устарела или плейлист закрыт)")
-    if resp.status_code != 200:
-        raise LinkFetchError(f"Spotify ответил HTTP {resp.status_code}")
-    result = spotify_extraction(spotify_next_data(resp.text))
+    result = spotify_extraction(spotify_next_data(html))
     if not result.items:
         raise LinkFetchError("Spotify: треки не найдены")
     return result
@@ -432,12 +460,15 @@ async def _spotify(kind: str, sid: str) -> Extraction:
 async def _spotify_short(url: str) -> Extraction:
     try:
         async with _http_client() as client:
-            resp = await safe_request(client, "GET", url, allow_hosts=_SPOTIFY_SHORT_HOSTS)
+            if client.headers.get("Accept-Language") is None:
+                client.headers["Accept-Language"] = "en"
+            ref = await resolve_short_link(client, url)
     except EgressError as e:
         raise LinkFetchError("Ссылка Spotify ведёт на недопустимый адрес") from e
+    except PublicUnsupportedSpotifyLink as e:
+        raise UnsupportedLink() from e
+    except SpotifyPublicError as e:
+        raise LinkFetchError(str(e)) from e
     except Exception as e:
         raise LinkFetchError(f"Spotify недоступен: {e}") from e
-    final = urlparse(str(resp.url))
-    if final.hostname == "open.spotify.com" and (m := _SPOTIFY_RE.match(final.path)):
-        return await _spotify(m.group(1).lower(), m.group(2))
-    raise UnsupportedLink()
+    return await _spotify(ref.kind, ref.id)

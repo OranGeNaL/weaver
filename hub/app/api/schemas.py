@@ -546,6 +546,32 @@ class ProviderSearchOut(BaseModel):
     errors: list[str] = []
 
 
+class SpotifyLinkTrackOut(BaseModel):
+    """A track of a public Spotify link (no audio/preview fields by design)."""
+
+    artist: str = ""
+    title: str
+    album: str | None = None
+    duration_s: int | None = None
+    explicit: bool = False
+    spotify_uri: str | None = None
+
+
+class SpotifyLinkOut(BaseModel):
+    """Normalized metadata of a public Spotify track/album/playlist link (no Spotify API, no audio)."""
+
+    kind: Literal["track", "album", "playlist"]
+    title: str
+    artists: list[str] = []
+    cover_url: str | None = None
+    release_date: str | None = None
+    explicit: bool | None = None
+    tracks: list[SpotifyLinkTrackOut] = []
+    track_count: int = 0
+    truncated: bool = False
+    source: Literal["spotify"] = "spotify"
+
+
 # --- downloads -----------------------------------------------------------------------------
 
 
@@ -913,6 +939,18 @@ class ImportItemOut(BaseModel):
 class ImportItemsOut(BaseModel):
     items: list[ImportItemOut]
     total: int
+
+
+class SpotifyImportSyncOut(BaseModel):
+    """Result of refreshing a Spotify export: the updated import and the row diff."""
+
+    import_: ImportOut = Field(alias="import")
+
+    model_config = {"populate_by_name": True}
+
+    added: int = 0
+    removed: int = 0
+    unchanged: int = 0
 
 
 class ImportPickOut(BaseModel):
