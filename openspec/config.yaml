@@ -81,6 +81,8 @@ context: |
   - `assistant` — LLM, скриншоты, ссылки, чат с инструментами.
   - `system` — health, SSE, share target, Android-обновления, insights, housekeeping,
     клиентские capabilities. iOS сейчас не поддерживается.
+  - `admin` — админ-панель настроек инстанса `/admin/`, API `/api/admin/settings*`, allowlist
+    несекретных настроек, overrides в Postgres, аудит, ревизии и откат.
 
   # Правила кода
   - Python: snake_case, модули по домену, type hints, `from __future__ import annotations`.

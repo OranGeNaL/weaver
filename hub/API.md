@@ -55,6 +55,33 @@ described in `config.yaml` (`oidc.providers`: `issuer`, `client_id`, `client_sec
 AI spending: every paid call (chat turn, screenshot/link/text recognition) writes an `ai_usage` row with tokens and
 `cost_usd` as the provider reported it.
 
+## Instance settings admin (only `is_admin`, otherwise `403`)
+
+Separate admin SPA at `/admin/` (same origin/port, no service worker, no Android bridge): `/admin` → `308` to
+`/admin/`, `/admin/assets/*` serves static files (missing → `404`), `/admin/*` falls back to the admin `index.html`;
+without a build `/admin*` returns `404` with a Russian `detail`. PWA, `/api/*`, `/app/*`, `/healthz` and
+`/share-target` are unchanged.
+
+All settings endpoints require the existing `hm_session` cookie + `is_admin` from the DB, answer JSON with
+`Cache-Control: no-store`, and return `{"detail": "<русское сообщение>"}` on errors. `PUT`/`POST` require
+`Content-Type: application/json` and reject a foreign `Origin` with `403`. Only an explicit allowlist of non-secret
+`AppConfig` fields is exposed: no `oidc.*` and no `Settings`/`.env` fields (passwords, keys, paths, URLs,
+`database_url`, `timezone`, etc.) ever appear in responses or history. Overrides live in Postgres and take priority
+over `config.yaml` and model defaults; `config.yaml` and `.env` are never written.
+
+| Method | Path | Body → Response |
+|---|---|---|
+| GET | `/api/admin/settings` | → `AdminSettingsOut {revision, settings: [AdminSettingOut]}`. Each item: `key`, `group`, `title`, `description`, `value` (effective), `default_value`, `config_value`, `source` (`default`/`config`/`override`), `applies` (`runtime`/`restart`), `updated_at`, `updated_by` |
+| PUT | `/api/admin/settings` | `AdminSettingsUpdateIn {revision, changes: {key: value \| null}, comment?}` → `AdminSettingsOut`. `null` resets the override to `config.yaml`/model default. Atomic batch; unknown/forbidden key or invalid value → `422`; stale `revision` → `409` |
+| GET | `/api/admin/settings/history?limit=50&before=` | → `[AdminSettingsHistoryOut]` newest first (`limit` 1…200): `revision`, `created_at`, `action` (`set`/`reset`/`rollback`), `changes [{key, old_value, new_value}]`, `actor {id, username}`, `comment`; history is append-only |
+| POST | `/api/admin/settings/rollback` | `AdminSettingsRollbackIn {revision, to_revision, comment?}` → `AdminSettingsOut`. Restores the overrides snapshot of `to_revision` as a new revision (`action=rollback`); unknown `to_revision` → `404`, stale `revision` → `409`, invalid result → `422` |
+
+`applies = runtime` settings take effect immediately in `get_settings().cfg` after commit (background work reads
+them on its next cycle). `applies = restart` settings (`jobs.workers`, `library.backup_hour`, provider/catalog
+parameters such as `hitmoz.domains`, `ytdlp.*`, `soulseek.*`, `catalog.*`) are saved and returned with source
+`override`, but actually apply only after restarting the Hub; the admin UI warns about this. Loaded overrides are
+applied at startup after migrations and before services/workers start.
+
 ## Admin insights (INSIGHTS.md 7; only `is_admin`, otherwise `403`)
 
 Read-only: no writes to the database, no network (only the embedder's `/v2/profile` for facets, when configured), every
