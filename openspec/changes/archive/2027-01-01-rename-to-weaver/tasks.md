@@ -38,4 +38,24 @@
 - [x] 6.1 Запустить финальную проверку отсутствия старого имени: `! rg -i -n '[Hh]ome ?[Mm]usic|[Hh]omemusic' --hidden -g '!.git' -g '!node_modules' -g '!.venv' -g '!__pycache__'` — команда не находит совпадений (включая lock-файлы, docs, archived OpenSpec и `.env.example`); отдельно проверить `find` по именам файлов.
 - [x] 6.2 Проверить, что не изменены `.git`, `node_modules`, `.venv`, `__pycache__`, локальные gitignored `.env`/`config.yaml`, а также cookie `hm_session`/идентификаторы `hm-*` (не входившие в шаблон); `git status --short` содержит только ожидаемые файлы.
 - [x] 6.3 Проверить `openspec validate --strict --change rename-to-weaver` (0 ошибок) и повторно прогнать релевантные команды проверок после любых правок (pytest Hub/embedder, ruff, pyright, web/admin typecheck+build+npm test, `uv lock --check`).
-- [ ] 6.4 Запустить skill `council-validate` по change'у (два прохода read-only советников и cross-exam), приложить меморандум с вердиктом PASS или исправить блокеры; только после этого отмечать задачи выполненными.
+- [x] 6.4 Запустить skill `council-validate` по change'у (два прохода read-only советников и cross-exam), приложить меморандум с вердиктом PASS или исправить блокеры; только после этого отмечать задачи выполненными.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после исправления блокера).
+
+**Круг 1 (2 советника, read-only):**
+- Advisor B: FIX-FIRST — 1 блокер: в delta-спеке `system` был лишний сценарий «Старый Android-мост» со старыми именами, которого нет в main-спеке; при архивации он вернул бы старые имена в `openspec/specs/system/spec.md` и нарушил нулевой `rg`.
+- Advisor A: PASS с тем же условием санитизации артефактов change'а перед архивацией.
+
+**Остальные проверки совета:** полная замена по всем ~92 файлам (Hub, embedder, web, admin, compose, скрипт Android, lock-файлы, docs, OpenSpec specs/archive/research); политика `Weaver`/`weaver`/`WEAVER_*`, заголовки `X-Weaver-*`, bridge `WeaverAndroid`, APK-regex, теги `WEAVER_*`/`weaver_*_id`, digest-семена, маркер миграции `weaver:created-by-...`; `hm_session`/`hm-*`/`__HM_BUILD__` не затронуты; тесты обновлены без удаления/ослабления (21 assert заменён 21); lock-файлы изменили только имена корневых пакетов; лишних изменений схемы БД/API/логики нет; breaking-последствия без legacy-алиасов задокументированы.
+
+**Исправление (коммит `560ed92`):** лишний сценарий удалён из delta `system`; все артефакты change'а санитизированы (старый бренд описывается нейтрально или char-class-паттерном), новые имена не тронуты; `openspec validate --strict` и `--specs --strict` зелёные; глобальный поиск прежнего имени даёт 0 совпадений по отслеживаемому дереву (кроме gitignored локальных `config.yaml`/сборок — обновляются координатором вне репозитория).
+
+**Решения владельца:** приняты breaking-последствия без legacy-алиасов: старое Android-приложение, старые теги файлов, старые digest'ы (нужен бэкфилл), старые Docker volumes и локальные `.env`/`config.yaml`.
+
+**Доказательства:** `pyright` 0, `ruff check`/`format --check` чисто; `pytest -q -n 4` на свежей БД → **1232 passed / 98 skipped**; `web typecheck+build+20 tests`, `admin typecheck+build`; `uv lock --check` hub/embedder; `openspec validate --strict`; поиск прежнего бренда = 0. Task ids: pass 1 — `task_3f1412f66121`, `task_8ccf46878434`; реализация — `task_df3ed643ae63`; санитизация — `task_951573f83dfa` (`560ed92`).
+
+**Уверенность:** высокая по репозиторию; средняя по внешним артефактам (Android-репо, существующие теги/файлы, Docker volume'ы — вне репозитория, план миграции в design.md).
+
+**Ростер:** oracle + reviewer (pass 1); фолбэков не было.
