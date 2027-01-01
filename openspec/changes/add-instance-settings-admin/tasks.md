@@ -37,3 +37,9 @@
 - [x] 6.3 Запустить `cd admin && npm run typecheck && npm run build`, а также регрессию `cd web && npm run typecheck && npm run build`; убедиться, что PWA не изменена.
 - [x] 6.4 Проверить обратную совместимость: `/healthz`, `/app/*`, SSE и существующие `/api/admin/*` отвечают как раньше; `config.yaml` остаётся read-only и не изменяется API; при пустых таблицах поведение идентично текущему.
 - [ ] 6.5 Запустить `council-validate` по этому change и приложить меморандум с вердиктом; не отмечать задачи выполненными до получения PASS или устранения блокеров. — пропущено по указанию координатора: `council-validate` в этой задаче запускать запрещено.
+
+## 7. Исправления по замечаниям совета валидации
+
+- [x] 7.1 Service worker PWA (`web/public/sw.js`) не перехватывает `/admin` и `/admin/*`: запросы идут в сеть/браузер мимо `SHELL`-кэша и без подмены PWA-оболочки; `/admin` не попадает в precache; офлайн-навигация PWA сохранена; добавлен тест `web/src/lib/sw.test.ts`.
+- [x] 7.2 `SoulseekProvider` читает `get_settings().cfg.matching` в момент использования (`_candidates`), а не снимок при старте; `matching.duration_tolerance_s` и `matching.artist_min_ratio` реально применяются после `PUT /api/admin/settings` без рестарта; добавлены модульный тест и тест через admin API.
+- [x] 7.3 Откат настроек (`rollback_settings`) отклоняет повреждённый не-dict `snapshot` с `422` (`SettingsValidationError`, HTTP `422`) без изменения ревизии, overrides и истории; добавлен тест.

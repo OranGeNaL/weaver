@@ -43,6 +43,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // covers from Deezer etc.: browser cache
+  if (isAdminPath(url.pathname)) return; // the admin panel is network-only and never part of the PWA shell
 
   if (req.method === 'POST' && url.pathname === '/share-target') {
     event.respondWith(handleShare(req));
@@ -73,7 +74,12 @@ async function cacheFirst(req, cacheName) {
   return res;
 }
 
+function isAdminPath(pathname) {
+  return pathname === '/admin' || pathname.startsWith('/admin/');
+}
+
 async function networkFirstShell(req) {
+  if (isAdminPath(new URL(req.url).pathname)) return fetch(req);
   const cache = await caches.open(SHELL);
   try {
     const res = await fetch(req);

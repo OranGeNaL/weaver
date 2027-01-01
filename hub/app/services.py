@@ -48,7 +48,7 @@ class Services:
 
             # not in `sources`: library downloads try it first (`jobs.downloads`), listening never does
             self.providers["soulseek"] = SoulseekProvider(
-                settings.slskd_url, settings.slskd_api_key, settings.slskd_download_dir, cfg.soulseek, cfg.matching
+                settings.slskd_url, settings.slskd_api_key, settings.slskd_download_dir, cfg.soulseek
             )
         self.deezer = DeezerClient(cfg.catalog)
         self.hitmoz_catalog = HitmozCatalog(hitmoz)

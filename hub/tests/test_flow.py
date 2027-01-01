@@ -232,7 +232,7 @@ def soulseek_handler(tmp_path, filename: str, media: bytes, *, online: bool = Tr
 
 
 async def test_soulseek_goes_first_for_library_downloads(env, tmp_path):
-    from app.config import MatchingCfg, SoulseekCfg
+    from app.config import SoulseekCfg
     from app.providers.soulseek import SoulseekProvider
     from app.services import svc
 
@@ -246,7 +246,6 @@ async def test_soulseek_goes_first_for_library_downloads(env, tmp_path):
             "test",
             tmp_path,
             SoulseekCfg(format="any", min_mp3_bitrate_kbps=0),
-            MatchingCfg(),
             client,
         )
         api = env["client"]
@@ -268,16 +267,14 @@ async def test_soulseek_goes_first_for_library_downloads(env, tmp_path):
 
 
 async def test_download_skips_soulseek_while_it_is_offline(env, tmp_path):
-    from app.config import MatchingCfg, SoulseekCfg
+    from app.config import SoulseekCfg
     from app.providers.soulseek import SoulseekProvider
     from app.services import svc
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(soulseek_handler(tmp_path, "x.flac", b"", online=False))
     ) as client:
-        svc.providers["soulseek"] = SoulseekProvider(
-            "http://slskd.test", "test", tmp_path, SoulseekCfg(), MatchingCfg(), client
-        )
+        svc.providers["soulseek"] = SoulseekProvider("http://slskd.test", "test", tmp_path, SoulseekCfg(), client)
         api = env["client"]
         status = (await api.get("/api/system/soulseek?search=true")).json()
         assert status == {"state": "disconnected", "search_matches": None, "search_error": False}

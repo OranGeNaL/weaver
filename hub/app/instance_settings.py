@@ -773,8 +773,10 @@ async def rollback_settings(
 
     rows = await _override_rows(s)
     current = {row.key: row.value for row in rows if row.key in FIELD_BY_KEY}
-    raw_snapshot = target.snapshot if isinstance(target.snapshot, dict) else {}
-    new_overrides = {str(key): value for key, value in raw_snapshot.items()}
+    snapshot = target.snapshot
+    if not isinstance(snapshot, dict):
+        raise SettingsValidationError("Снимок ревизии повреждён")
+    new_overrides = {str(key): value for key, value in snapshot.items()}
     base = _base_config(settings)
     before_cfg = build_effective_config(base, current)
     after_cfg = build_effective_config(base, new_overrides)

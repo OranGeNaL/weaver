@@ -331,6 +331,68 @@ async def test_runtime_apply_reset_persistence_and_files_untouched(env, monkeypa
     assert env["config"].read_text(encoding="utf-8") == original_file
 
 
+async def test_runtime_matching_change_applies_to_existing_soulseek_provider(env, tmp_path):
+    from app.config import get_settings
+    from app.providers.base import TrackQuery
+    from app.providers.soulseek import SoulseekProvider
+
+    settings = get_settings()
+    provider = SoulseekProvider("http://slskd.test", "key", tmp_path, settings.cfg.soulseek)
+    query = TrackQuery(artist="Кино", title="Группа крови", duration_s=240)
+    near = [
+        {
+            "username": "peer",
+            "files": [{"filename": r"@@music\1988 - Kino\01_Gruppa-Krovi.flac", "size": 4, "length": 242}],
+        }
+    ]
+    fuzzy = [
+        {"username": "peer", "files": [{"filename": r"Music\Киноо\01 Gruppa Krovi.flac", "size": 4, "length": 240}]}
+    ]
+    assert len(provider._candidates(query, near)) == 1
+    assert provider._candidates(query, fuzzy) == []
+
+    r = await env["admin"].put(
+        "/api/admin/settings",
+        json={"revision": 0, "changes": {"matching.duration_tolerance_s": 0, "matching.artist_min_ratio": 0.85}},
+    )
+    assert r.status_code == 200, r.text
+    assert by_key(r.json())["matching.duration_tolerance_s"]["value"] == 0
+    assert by_key(r.json())["matching.artist_min_ratio"]["value"] == 0.85
+    assert provider._candidates(query, near) == []
+    assert len(provider._candidates(query, fuzzy)) == 1
+    await provider.aclose()
+
+
+async def test_rollback_with_non_dict_snapshot_is_422_and_changes_nothing(env):
+    from app.db import session_scope
+    from app.models import InstanceSettingsHistory
+
+    assert (
+        await env["admin"].put(
+            "/api/admin/settings", json={"revision": 0, "changes": {"matching.auto_threshold": 0.85}}
+        )
+    ).status_code == 200
+    assert (
+        await env["admin"].put("/api/admin/settings", json={"revision": 1, "changes": {"matching.enrich_top_n": 4}})
+    ).status_code == 200
+    for broken in (["not", "a", "dict"], "broken", 42, None):
+        async with session_scope() as s:
+            row = (
+                await s.execute(select(InstanceSettingsHistory).where(InstanceSettingsHistory.revision == 1))
+            ).scalar_one()
+            row.snapshot = broken  # pyright: ignore[reportAttributeAccessIssue]
+        r = await env["admin"].post("/api/admin/settings/rollback", json={"revision": 2, "to_revision": 1})
+        assert r.status_code == 422, (broken, r.text)
+        assert isinstance(r.json()["detail"], str) and "поврежд" in r.json()["detail"]
+        body = (await env["admin"].get("/api/admin/settings")).json()
+        assert body["revision"] == 2
+        items = by_key(body)
+        assert items["matching.auto_threshold"]["value"] == 0.85
+        assert items["matching.enrich_top_n"]["value"] == 4
+        history = (await env["admin"].get("/api/admin/settings/history")).json()
+        assert [entry["revision"] for entry in history] == [2, 1]
+
+
 async def test_restart_setting_is_saved_and_applies_after_relaunch(hub_env, monkeypatch, tmp_path):
     from app.config import get_settings
     from app.main import create_app

@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+
+import swSource from '../../public/sw.js?raw';
+
+type SwRequest = { url: string; method: string; mode: string; headers: Headers };
+type SwEvent = { request: SwRequest; respondWith: (response: Response | Promise<Response>) => void };
+
+class FakeCache {
+  readonly entries = new Map<string, Response>();
+
+  private key(req: string | { url: string }): string {
+    const raw = typeof req === 'string' ? req : req.url;
+    return new URL(raw, 'https://hub.test').pathname;
+  }
+
+  async addAll(urls: string[]): Promise<void> {
+    for (const url of urls) {
+      this.entries.set(
+        this.key(url),
+        new Response('<html>shell</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+      );
+    }
+  }
+
+  async put(req: string | { url: string }, res: Response): Promise<void> {
+    this.entries.set(this.key(req), res.clone());
+  }
+
+  async match(req: string | { url: string }): Promise<Response | undefined> {
+    return this.entries.get(this.key(req))?.clone();
+  }
+}
+
+function loadSw() {
+  const listeners: Record<string, (event: never) => void> = {};
+  const stores = new Map<string, FakeCache>();
+  const fetchCalls: string[] = [];
+  let offline = false;
+
+  const fetchMock = async (req: { url: string }) => {
+    fetchCalls.push(req.url);
+    if (offline) throw new TypeError('offline');
+    return new Response('<html>shell</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const caches = {
+    open: async (name: string) => {
+      let cache = stores.get(name);
+      if (!cache) {
+        cache = new FakeCache();
+        stores.set(name, cache);
+      }
+      return cache;
+    },
+    keys: async () => [...stores.keys()],
+    delete: async (name: string) => stores.delete(name),
+  };
+  const self = {
+    location: { origin: 'https://hub.test' },
+    addEventListener: (type: string, handler: (event: never) => void) => {
+      listeners[type] = handler;
+    },
+    skipWaiting: async () => undefined,
+    clients: { claim: async () => undefined },
+  };
+
+  const run = new Function('self', 'caches', 'fetch', swSource) as (
+    swSelf: typeof self,
+    swCaches: typeof caches,
+    swFetch: typeof fetchMock,
+  ) => void;
+  run(self, caches, fetchMock);
+
+  async function navigate(url: string): Promise<Response | undefined> {
+    let responded: Response | Promise<Response> | undefined;
+    const request: SwRequest = { url, method: 'GET', mode: 'navigate', headers: new Headers() };
+    const event: SwEvent = {
+      request,
+      respondWith: (response) => {
+        responded = response;
+      },
+    };
+    listeners.fetch(event as never);
+    return responded === undefined ? undefined : await responded;
+  }
+
+  return {
+    listeners,
+    stores,
+    fetchCalls,
+    navigate,
+    setOffline: (value: boolean) => {
+      offline = value;
+    },
+  };
+}
+
+describe('PWA service worker', () => {
+  it('never intercepts or caches /admin and /admin/*', async () => {
+    const sw = loadSw();
+    for (const path of ['/admin', '/admin/', '/admin/settings', '/admin/assets/main.js']) {
+      expect(await sw.navigate(`https://hub.test${path}`)).toBeUndefined();
+    }
+    expect(sw.fetchCalls).toEqual([]);
+    expect(sw.stores.size).toBe(0);
+  });
+
+  it('keeps offline navigation of the PWA shell and ignores admin offline', async () => {
+    const sw = loadSw();
+    const online = await sw.navigate('https://hub.test/library');
+    expect(await online?.text()).toContain('shell');
+    expect(sw.stores.get('hm-shell-__BUILD_ID__')?.entries.has('/')).toBe(true);
+
+    sw.setOffline(true);
+    expect(await sw.navigate('https://hub.test/admin/settings')).toBeUndefined();
+    const cached = await sw.navigate('https://hub.test/other/route');
+    expect(await cached?.text()).toContain('shell');
+    expect(sw.fetchCalls).toEqual(['https://hub.test/library', 'https://hub.test/other/route']);
+  });
+
+  it('does not precache admin routes in the install shell', async () => {
+    const sw = loadSw();
+    let installed: Promise<unknown> | undefined;
+    sw.listeners.install({
+      waitUntil: (promise: Promise<unknown>) => {
+        installed = promise;
+      },
+    } as never);
+    await installed;
+    const shell = sw.stores.get('hm-shell-__BUILD_ID__');
+    expect(shell?.entries.has('/')).toBe(true);
+    expect([...(shell?.entries.keys() ?? [])].filter((path) => path === '/admin' || path.startsWith('/admin/'))).toEqual(
+      [],
+    );
+  });
+});

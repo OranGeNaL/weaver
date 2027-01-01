@@ -20,7 +20,7 @@ from mutagen import MutagenError
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
 
-from app.config import MatchingCfg, SoulseekCfg
+from app.config import SoulseekCfg, get_settings
 from app.matching.normalize import uncensored_marker
 from app.matching.soulseek import identify, remote_parts, search_terms, split_search_query
 from app.net import PrioritySemaphore
@@ -98,11 +98,9 @@ class SoulseekProvider:
         api_key: str,
         root: Path,
         cfg: SoulseekCfg,
-        matching: MatchingCfg,
         client: httpx.AsyncClient | None = None,
     ):
         self.cfg = cfg
-        self.matching = matching
         self.root = root
         self.api = f"{url.rstrip('/')}/api/v0"
         self.headers = {"X-API-Key": api_key}
@@ -208,6 +206,7 @@ class SoulseekProvider:
         )
 
     def _candidates(self, query: TrackQuery, responses: list[dict]) -> list[Candidate]:
+        matching = get_settings().cfg.matching
         found: dict[str, tuple[tuple, Candidate]] = {}
         for response in responses:
             if not isinstance(response, dict) or not isinstance(response.get("files"), list):
@@ -219,13 +218,9 @@ class SoulseekProvider:
                 if remote is None or remote.id in found or not self._accept_quality(remote, file):
                     continue
                 duration = _positive(file.get("length")) or None
-                if (
-                    query.duration_s
-                    and duration
-                    and abs(query.duration_s - duration) > self.matching.duration_tolerance_s
-                ):
+                if query.duration_s and duration and abs(query.duration_s - duration) > matching.duration_tolerance_s:
                     continue
-                identity = identify(remote.filename, query, artist_min=self.matching.artist_min_ratio)
+                identity = identify(remote.filename, query, artist_min=matching.artist_min_ratio)
                 if identity is None:
                     continue
                 bit_rate = _positive(file.get("bitRate")) or None

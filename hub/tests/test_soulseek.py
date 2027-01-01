@@ -93,12 +93,41 @@ async def test_search_variants_rank_quality_and_clean_up(tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         matching = MatchingCfg()
         cfg = SoulseekCfg(format="flac", min_flac_bit_depth=24, min_flac_sample_rate_hz=96_000)
-        provider = SoulseekProvider("http://slskd.test", "test-key", tmp_path, cfg, matching, client)
+        provider = SoulseekProvider("http://slskd.test", "test-key", tmp_path, cfg, client)
         found = await provider.search(QUERY)
         assert len(found) == 1 and found[0].extra["filename"] == FILENAME
         assert rank_candidates(QUERY, found, matching)[0].score == 1
         assert requests[0][1] == "кино группа крови" and requests[2][1] == "kino gruppa krovi"
         assert requests[1] == ("deleted", requests[0][0]) and requests[3] == ("deleted", requests[2][0])
+
+
+async def test_matching_settings_are_read_dynamically(tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    original = settings.cfg
+    query = TrackQuery(artist="Кино", title="Группа крови", duration_s=240)
+    near_duration = [{"username": "peer", "files": [{"filename": FILENAME, "size": 4, "length": 242}]}]
+    fuzzy_artist = [
+        {"username": "peer", "files": [{"filename": r"Music\Киноо\01 Gruppa Krovi.flac", "size": 4, "length": 240}]}
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500))) as client:
+        provider = SoulseekProvider("http://slskd.test", "key", tmp_path, SoulseekCfg(format="flac"), client)
+        assert len(provider._candidates(query, near_duration)) == 1
+        assert provider._candidates(query, fuzzy_artist) == []
+        monkeypatch.setattr(
+            settings,
+            "cfg",
+            original.model_copy(
+                update={
+                    "matching": original.matching.model_copy(
+                        update={"duration_tolerance_s": 0, "artist_min_ratio": 0.85}
+                    )
+                }
+            ),
+        )
+        assert provider._candidates(query, near_duration) == []
+        assert len(provider._candidates(query, fuzzy_artist)) == 1
 
 
 async def test_reuses_existing_transfer_and_rejects_forged_quality(tmp_path, monkeypatch):
@@ -121,7 +150,7 @@ async def test_reuses_existing_transfer_and_rejects_forged_quality(tmp_path, mon
         return httpx.Response(200, json={**transfer, "state": "Completed, Succeeded"})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = SoulseekProvider("http://slskd.test", "key", tmp_path, SoulseekCfg(), MatchingCfg(), client)
+        provider = SoulseekProvider("http://slskd.test", "key", tmp_path, SoulseekCfg(), client)
         found = provider._candidates(QUERY, [{"username": "peer", "files": [{"filename": FILENAME, "size": 4}]}])
         with pytest.raises(ProviderError, match="не соответствует формату"):
             await provider.fetch(found[0], tmp_path)
