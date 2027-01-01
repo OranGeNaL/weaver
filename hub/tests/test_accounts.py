@@ -576,7 +576,9 @@ async def test_register_by_email(env, letters):
             json={"email": "anna.k@mail.test", "code": code, "username": "anna2", "password": "SecretPass-2027!"},
         )
         assert r.status_code == 400
-        assert (await c.post("/api/auth/email/code", json={"email": "anna.k@mail.test"})).status_code == 200
+        # existing address now gets the same resend-window answer as a free one (anti-enumeration)
+        r = await c.post("/api/auth/email/code", json={"email": "anna.k@mail.test"})
+        assert r.status_code == 429 and "через" in r.json()["detail"]
     async with env["client"]() as c:  # sign-in by the email instead of the name
         r = await c.post("/api/auth/login", json={"username": "Anna.K@Mail.test", "password": "SecretPass-2027!"})
         assert r.status_code == 200 and r.json()["username"] == "anna"

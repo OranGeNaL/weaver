@@ -45,3 +45,25 @@ def test_env_and_config_have_no_placeholder_secrets():
     assert "chmod 600" in env
     cfg = _text("config.example.yaml")
     assert "security:" in cfg and "assistant:" in cfg
+
+
+def test_real_multiarch_digests_and_writable_data_dir():
+    compose = _text("docker-compose.yml")
+    # rejects placeholder digests such as @sha256:1111.../2222.../3333.../4444...
+    assert not re.search(r"@sha256:(\d)\1{63}", compose)
+    digests = re.findall(r"@sha256:([0-9a-f]{64})", compose)
+    assert len(digests) >= 4 and len(set(digests)) == len(digests)
+    for img in (
+        "rustfs/rustfs:1.0.0@sha256:",
+        "pgvector/pgvector:pg17@sha256:",
+        "brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:",
+        "slskd/slskd:0.26.2@sha256:",
+    ):
+        assert img in compose
+    hub = _text("hub/Dockerfile")
+    assert "/data" in hub and "chown -R 10001:10001" in hub
+    assert "BACKUP_AGE_IDENTITY:-/data/backup.age.key" in compose
+    assert "/backups/backup.age.key" not in compose
+    readme = _text("README.md")
+    assert "chown -R 10001:10001" in readme
+    assert "BACKUP_AGE_IDENTITY" in readme

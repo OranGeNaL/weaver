@@ -75,3 +75,27 @@ async def test_max_items_and_rate_limit_429():
         second = await c.get("/healthz")
         assert first.status_code == 200
         assert second.status_code == 429
+
+
+async def test_download_redirect_hop_revalidated(tmp_path):
+    import httpx
+
+    from app.audio import AudioError, download
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
+        return httpx.Response(200, content=b"secret")
+
+    settings = _settings()
+    # public literal that resolves without DNS
+    settings.allowed_url_hosts = "93.184.216.34"
+    settings.hub_internal_url = "http://hub:8080"
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(AudioError):
+            await download(client, "http://93.184.216.34/start", tmp_path / "a", max_bytes=1024, settings=settings)
+    assert seen == ["http://93.184.216.34/start"]

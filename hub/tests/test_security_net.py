@@ -121,3 +121,41 @@ async def test_spotify_short_link_rejects_cross_host_redirect(monkeypatch):
         await links._spotify_short("https://spotify.link/abc")
     assert all("169.254.169.254" not in u for u in seen)
     assert len(seen) == 1
+
+
+async def test_safe_request_strict_hosts_rejects_subdomain_redirect():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.host == "idp.test":
+            return httpx.Response(307, headers={"location": "https://evil.idp.test/token"})
+        return httpx.Response(200, text="stolen")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(EgressError):
+            await safe_request(
+                client,
+                "POST",
+                "https://idp.test/token",
+                allow_hosts=["idp.test"],
+                strict_hosts=True,
+                data={"client_secret": "TOP-SECRET"},
+            )
+    assert calls == ["https://idp.test/token"]
+
+
+async def test_safe_request_strict_hosts_allows_exact_host_redirect():
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path == "/a":
+            return httpx.Response(307, headers={"location": "https://idp.test/b"})
+        return httpx.Response(200, text="ok")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        r = await safe_request(
+            client, "POST", "https://idp.test/a", allow_hosts=["idp.test"], strict_hosts=True, data={"x": "1"}
+        )
+    assert r.text == "ok" and len(calls) == 2
