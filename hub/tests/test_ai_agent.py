@@ -609,3 +609,29 @@ async def test_chat_client_is_the_httpx2_client_the_hub_builds(hub_env, monkeypa
             await client.close()
     assert resp.choices[0].message.content == "Привет"
     assert [str(r.url) for r in llm.requests] == [f"{LLM}/chat/completions"]
+
+
+async def test_legacy_delete_playlist_proposal_confirms(env):
+    from app.db import session_scope
+    from app.models import AssistantTask, User
+
+    c = env["client"]
+    out = await chat(
+        env,
+        "удали плейлист Тест",
+        completion(calls=[tool_call("delete_playlist", playlist_ids=["pl1"])]),
+        completion("Удалю после подтверждения."),
+    )
+    async with session_scope() as s:
+        user = (await s.execute(select(User))).scalars().first()
+        assert user is not None
+        task = await s.get(AssistantTask, out["task_id"])
+        assert task is not None
+        task.resolution_json = {
+            "summary": "Удалить плейлист: pl1",
+            "actions": [{"type": "delete_playlist", "playlist_ids": ["pl1"]}],
+        }
+    r = await c.post(f"/api/assistant/chat/{out['task_id']}/confirm", json={"confirm_token": out["confirm_token"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["playlists_deleted"] == ["pl1"]
+    assert await local_playlist("pl1") == {}

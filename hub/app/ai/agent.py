@@ -1043,7 +1043,10 @@ async def confirm_chat(s: AsyncSession, user: User, task: AssistantTask, token: 
                 from app.playlists import get_owned
                 from app.playlists import remove as remove_playlist
 
-                for pid in args.get("playlist_ids") or []:
+                pids = args.get("playlist_ids")
+                if not pids and isinstance(args.get("playlist_id"), str) and args["playlist_id"]:
+                    pids = [args["playlist_id"]]
+                for pid in pids or []:
                     pl = await get_owned(s, user.id, pid)
                     if pl is not None:
                         await remove_playlist(s, pl)

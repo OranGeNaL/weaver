@@ -264,3 +264,39 @@ async def test_task_dir_deleted_after_success_and_final_failure(hub_env):
     (d / "0.png").write_bytes(b"x")
     discard_task_dir(987654)
     assert not d.exists()
+
+
+async def test_chunked_multipart_image_limit_rejected_before_buffering(hub_env):
+    from app.config import get_settings
+    from app.main import create_app
+    from tests.support import app_client
+
+    boundary = "----weaver-chunked-boundary"
+    head = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="images"; filename="big.png"\r\n'
+        "Content-Type: image/png\r\n\r\n"
+    ).encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    chunk = b"\0" * (64 * 1024)
+
+    async def body():
+        yield head
+        for _ in range(20):  # 1.25 MiB, over the 1 MB image limit, sent chunked without Content-Length
+            yield chunk
+        yield tail
+
+    app = create_app()
+    async with app.router.lifespan_context(app), app_client(app) as c:
+        cfg = get_settings().cfg.assistant
+        old_mb = cfg.max_image_mb
+        cfg.max_image_mb = 1
+        try:
+            r = await c.post(
+                "/api/assistant/chat",
+                content=body(),
+                headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+            )
+            assert r.status_code == 413, r.text
+        finally:
+            cfg.max_image_mb = old_mb
