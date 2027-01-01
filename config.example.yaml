@@ -104,6 +104,7 @@ mixes:
     yandex_wave: 1.0
   taste_model: v2  # v1 is the rollback: new mixes and new wave sessions switch back
   taste_shadow: false  # also build the shadow taste profile and record the comparison in the mix report
+  geometry_version: 1  # bump only on an incompatible change of the centered vector geometry (new embedding space)
 
 analytics:
   exclude_users: []  # Hub user names left out of the admin's totals and taste matrix (a QA account)

@@ -200,7 +200,7 @@ HomeMusic — это персональный музыкальный серви�
   - `Settings` из `.env` — секреты и пути;
   - `AppConfig` из `config.yaml` — источники, лимиты, веса, `matching`, `mixes`, `analytics`.
 - `db.py` — async SQLAlchemy + Postgres (`asyncpg`), подключение из `DATABASE_URL`, миграции Alembic на старте.
-- `models.py` — 33 таблицы.
+- `models.py` — таблицы Hub, включая `embedding_spaces`/`embeddings` (pgvector, необязательное расширение).
 - `net.py` — общие `httpx`-клиенты, rate limiter, retry/backoff, `Priority` для фоновых задач.
 - `events.py` — in-process pub/sub для SSE.
 - `security.py` — Fernet-шифрование секретов, хеширование токенов сессий.
@@ -226,7 +226,7 @@ HomeMusic — это персональный музыкальный серви�
 | Ассистент | `assistant_tasks`, `assistant_chats` | задачи распознавания и сохранённые чаты |
 | Импорт | `imports`, `import_collections`, `import_items`, `source_map` | перенос коллекций и общий кэш соответствий |
 | История | `play_events`, `dislikes`, `favorite_subjects`, `search_history` | события, дизлайки, алиасы |
-| Рекомендации | `mix_settings`, `mixes`, `mix_items`, `wave_sessions`, `wave_items`, `smart_sessions`, `smart_items`, `smart_hidden` | состояние и аналитика рекомендаций |
+| Рекомендации | `mix_settings`, `mixes`, `mix_items`, `wave_sessions`, `wave_items`, `smart_sessions`, `smart_items`, `smart_hidden`, `embedding_spaces`, `embeddings` | состояние и аналитика рекомендаций, звуковые векторы (pgvector) |
 
 ### Ключевые идентификаторы
 
@@ -272,6 +272,7 @@ HomeMusic — это персональный музыкальный серви�
 | `download_item` | `jobs/downloads.py` |
 | `expand_batch` | `jobs/downloads.py` |
 | `mix_build`, `mix_sync` | `mixes/core.py` |
+| `embedding_backfill` | `mixes/embedding_jobs.py` (фон, `PRIORITY_IMPORT`, батчи ≤64 ключей, continuation) |
 | `import_auth`, `import_fetch`, `import_resolve`, `import_playlists`, `import_finish` | `imports/core.py` |
 | `assistant_task` | `ai/pipeline.py` |
 
@@ -410,7 +411,7 @@ schedule_loop
         lastfm_similar, deezer_radio, yandex_similar,
         similar_artists, new_releases, yandex_wave
       → merge → keep → score
-      → sound term через embedder
+      → sound term: точный SQL-скан векторов в Postgres (pgvector); недостающие ключи — в `embedding_backfill`
       → select_songs (50 + reserve)
       → order
       → name_mix
@@ -429,7 +430,10 @@ schedule_loop
 - `mixes/core.py` — жизненный цикл микса, плейлист, загрузки, очистка;
 - `mixes/resolve.py` — сопоставление «исполнитель — название» с каталогом;
 - `mixes/sources.py` — Last.fm, YouTube Music radio, Yandex;
-- `mixes/embedder.py` — клиент embedder.
+- `mixes/embedder.py` — клиент embedder (stateless-вычисление «аудио/URL → вектор»; старые `/v2/*`-методы сохранены как контракт);
+- `mixes/vector_store.py` — владелец таблиц `embedding_spaces`/`embeddings`, идемпотентный upsert, атомарная публикация `snapshot_digest`, exact SQL similarity (v1/v2), деградация без pgvector;
+- `mixes/geometry.py` — центрированная геометрия v2, facets, PCA-проекция;
+- `mixes/embedding_jobs.py` — очередь `embedding_backfill` и переходный read-only `/v2/shadow`.
 
 ### 6.7. «Моя волна»
 
@@ -503,7 +507,7 @@ schedule_loop
 Принципы:
 
 - только чтение;
-- без сети, кроме embedder `/v2/profile` и `/v2/project`;
+- без сети и без изменений (геометрия вкуса читается из Postgres; при недоступном pgvector — `pgvector_unavailable`);
 - `Cache-Control: no-store`;
 - те же расчёты вкуса, что и в продакшене;
 - исключение тестовых пользователей через `analytics.exclude_users`.
@@ -542,7 +546,7 @@ schedule_loop
 |---|---|
 | `app/main.py` | HTTP API, auth по токену, healthz, v2-геометрия |
 | `app/config.py` | настройки из env |
-| `app/db.py` | SQLite-очередь и векторы |
+| `app/db.py` | Postgres-соединение и миграции (векторы теперь в Hub Postgres, не в embedder) |
 | `app/audio.py` | скачивание URL, путь в библиотеке, decode через ffmpeg |
 | `app/models.py` | `Model` protocol, `MuQ-MuLan`, `FakeModel`, выбор GPU |
 | `app/worker.py` | `Engine` — ленивая загрузка модели, выгрузка по idle, очередь |
@@ -554,9 +558,10 @@ schedule_loop
 
 - Модель загружается **по требованию** и выгружается после `idle_unload_s`.
 - GPU общая: если свободно меньше `min_free_gpu_mb`, выбрасывается `GpuBusy`, воркер повторяет позже.
-- Векторы хранятся в SQLite BLOB.
-- `space_id` защищает от смешивания координат разных snapshot’ов.
-- v2-геометрия центрирует векторы и строит facets; Hub использует это для миксов, волны и карты вкуса.
+- Embedder stateless: принимает аудио/URL и возвращает вектор; очереди и постоянного хранилища у него нет.
+- Векторы хранятся в Postgres (pgvector) под владением домена рекомендаций; `embedding_spaces`/`embeddings`, пространство `(model, geometry_version)`.
+- `space_id` защищает от смешивания координат разных пространств; `snapshot_digest` публикуется атомарно.
+- v2-геометрия (facets, центрирование, PCA) и SQL-похожесть живут в Hub (`mixes/geometry.py`, `mixes/vector_store.py`); при недоступном `vector` звук деградирует до `sim: null`, карта — `pgvector_unavailable`.
 - Тесты используют `FakeModel`; реальная модель — отдельный маркер `gpu`.
 
 ---
