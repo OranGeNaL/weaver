@@ -80,7 +80,7 @@ async def lifespan(app: FastAPI):
     from app.housekeeping import scheduler_loop
     from app.jobs.downloads import playlist_adds_loop
     from app.jobs.queue import WorkerPool, recover_stale
-    from app.mixes import smart, wave
+    from app.mixes import embedding_jobs, smart, wave
     from app.mixes.core import schedule_loop
     from app.services import svc
 
@@ -97,6 +97,7 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(schedule_loop(), name="mixes"))
         # a downloaded track reaches its Hub playlist through the anchor of `pending_playlist_adds`
         tasks.append(asyncio.create_task(playlist_adds_loop(), name="playlist_adds"))
+        await embedding_jobs.startup_backfill()
     log.info("hub started")
     try:
         yield
@@ -150,6 +151,13 @@ def create_app() -> FastAPI:
     async def _oidc_error(_request: Request, exc: OidcError) -> JSONResponse:
         """An OIDC step failed: the provider's error becomes the API's Russian `detail` with its status."""
         return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
+
+    from app.mixes.embedder import EmbedderSpaceExpired
+
+    @app.exception_handler(EmbedderSpaceExpired)
+    async def _stale_space(_request: Request, exc: EmbedderSpaceExpired) -> JSONResponse:
+        """An expired sound-vector space snapshot is a 409 `stale_space` with the current space identity."""
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):

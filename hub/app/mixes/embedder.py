@@ -23,12 +23,36 @@ class EmbedderDown(Exception):
 
 
 class EmbedderSpaceExpired(EmbedderDown):
-    """Refresh the profile before retrying; cached centers must never cross spaces."""
+    """Refresh the profile before retrying; cached centers must never cross spaces.
+
+    Preserves the Hub internal `/v2/*` HTTP contract: expired space -> 409 `stale_space`.
+    """
+
+    status_code = 409
+    code = "stale_space"
+
+    def __init__(
+        self,
+        message: str = "space changed; rebuild the profile",
+        *,
+        space_id: str | None = None,
+        model: str | None = None,
+        snapshot_digest: str | None = None,
+    ):
+        super().__init__(message)
+        self.space_id = space_id
+        self.model = model
+        self.snapshot_digest = snapshot_digest
+
+    @property
+    def detail(self) -> dict[str, str | None]:
+        return {"code": self.code, "space_id": self.space_id, "model": self.model}
 
 
 class GeometrySpace(BaseModel):
     model: str
     space_id: str = Field(min_length=1)
+    snapshot_digest: str | None = None
     dim: int | None
 
 
@@ -149,6 +173,14 @@ class EmbedVectors(BaseModel):
     rejected: list[RejectedItem]
 
 
+class TextVector(BaseModel):
+    """Stateless text-to-vector response of `POST /text`."""
+
+    model: str = Field(min_length=1)
+    dim: int = Field(gt=0)
+    vector: list[FiniteFloat]
+
+
 class EmbedderClient:
     def __init__(self, client: httpx.AsyncClient | None = None):
         s = get_settings()
@@ -185,7 +217,15 @@ class EmbedderClient:
 
         Request: `{"items": [{key, url|path}]}`. Response: `{"model": str, "dim": int,
         "results": {key: {"vector": [float], "seconds": float}}, "rejected": [{key, error}]}`.
+        Duplicate keys are sent once (the first item wins); every item needs a non-empty key.
         """
+        unique: dict[str, dict[str, str]] = {}
+        for item in items:
+            key = str(item.get("key") or "")
+            if not key:
+                raise EmbedderDown("/v2/compute: item key must be non-empty")
+            unique.setdefault(key, item)
+        items = list(unique.values())
         if not items:
             return EmbedVectors(model="", dim=0, results={}, rejected=[])
         model = ""
@@ -213,3 +253,16 @@ class EmbedderClient:
             results.update(parsed.results)
             rejected.extend(parsed.rejected)
         return EmbedVectors(model=model, dim=dim, results=results, rejected=rejected)
+
+    async def text_vector(self, text: str) -> TextVector:
+        """Stateless text -> vector (`POST /text`); nearest keys are computed by the Hub store."""
+        if not text.strip():
+            raise EmbedderDown("/text: пустой текст")
+        body = await self._post("/text", {"text": text})
+        try:
+            parsed = TextVector.model_validate(body)
+        except ValidationError as e:
+            raise EmbedderDown(f"/text: {e!r}") from e
+        if len(parsed.vector) != parsed.dim:
+            raise EmbedderDown("/text: vector dimension differs from response dim")
+        return parsed

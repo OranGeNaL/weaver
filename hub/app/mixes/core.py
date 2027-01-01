@@ -56,14 +56,16 @@ FAILED = ("failed", "needs_review", "cancelled")
 # --- settings ---------------------------------------------------------------------------------------------------
 
 
-async def settings_of(s: AsyncSession, user_id: int) -> MixSettings:
+async def settings_of(s: AsyncSession, user_id: int, *, create: bool = True) -> MixSettings:
+    """User mix settings; `create=False` returns defaults without inserting a row (read-only GET paths)."""
     row = await s.get(MixSettings, user_id)
     if row is None:
         row = MixSettings(
             user_id=user_id, mode="normal", mix_hour=get_settings().cfg.mixes.default_hour, artists_json=[]
         )
-        s.add(row)
-        await s.flush()
+        if create:
+            s.add(row)
+            await s.flush()
     return row
 
 

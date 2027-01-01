@@ -34,6 +34,8 @@ class Space:
     zero: frozenset[str]
     invalid: frozenset[str]
     mean: np.ndarray | None
+    revision_id: str | None = None
+    snapshot_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,7 +55,14 @@ class Facet:
     center: list[float]
 
 
-def build_space(model: str, space_id: str, rows: list[tuple[str, list[float]]]) -> Space:
+def build_space(
+    model: str,
+    space_id: str,
+    rows: list[tuple[str, list[float]]],
+    *,
+    revision_id: str | None = None,
+    snapshot_digest: str | None = None,
+) -> Space:
     """Centered unit residuals of one space. Dimensions are selected deterministically by majority."""
     sizes: dict[int, int] = {}
     arrays: list[tuple[str, np.ndarray]] = []
@@ -79,7 +88,7 @@ def build_space(model: str, space_id: str, rows: list[tuple[str, list[float]]]) 
             else:
                 residual.setflags(write=False)
                 vectors[key] = residual
-    return Space(model, space_id, dim, vectors, raw, frozenset(zero), invalid, mean)
+    return Space(model, space_id, dim, vectors, raw, frozenset(zero), invalid, mean, revision_id, snapshot_digest)
 
 
 def _fit(matrix: np.ndarray, weights: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray, float]:

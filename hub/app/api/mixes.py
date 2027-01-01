@@ -83,8 +83,8 @@ async def mix_out(s: AsyncSession, mix: Mix, user_id: int) -> MixOut:
     )
 
 
-async def settings_out(s: AsyncSession, user_id: int) -> MixSettingsOut:
-    st = await core.settings_of(s, user_id)
+async def settings_out(s: AsyncSession, user_id: int, *, create: bool = True) -> MixSettingsOut:
+    st = await core.settings_of(s, user_id, create=create)
     return MixSettingsOut(
         mode=mix_mode(st.mode),
         mix_hour=st.mix_hour,
@@ -113,7 +113,7 @@ async def _building(s: AsyncSession, user_id: int) -> bool:
 async def today(user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")):
     """The user's current mix (lives until the next one), or None with the settings and whether to onboard."""
     mix = await core.current_mix(s, user.id)
-    st = await settings_out(s, user.id)
+    st = await settings_out(s, user.id, create=False)
     onboarding = mix is None and not st.artists and not await core.has_history(s, user.id)
     return MixTodayOut(
         mix=await mix_out(s, mix, user.id) if mix else None,
@@ -125,7 +125,7 @@ async def today(user: User = Depends(current_user), s: AsyncSession = Depends(ge
 
 @router.get("/api/mixes/settings", response_model=MixSettingsOut)
 async def get_settings_(user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")):
-    return await settings_out(s, user.id)
+    return await settings_out(s, user.id, create=False)
 
 
 @router.put("/api/mixes/settings", response_model=MixSettingsOut)
@@ -203,7 +203,7 @@ async def onboarding(
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
     """«Что вы слушаете?»: artists to pick from — the library's most present ones and the chart, or found by `q`."""
-    st = await core.settings_of(s, user.id)
+    st = await core.settings_of(s, user.id, create=False)
     suggestions = []
     if svc.deezer is not None:
         try:

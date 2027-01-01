@@ -645,14 +645,20 @@ track_uids}` — the assistant took ♥ off.
 ### Internal embedder geometry v2 (stage E, 2026-10-26; vectors moved to Hub Postgres)
 
 With `embedder-vector-store` the vector store and `embedding_backfill` queue belong to the Hub (`recommendations`):
-vectors are stored in `embedding_spaces`/`embeddings` (pgvector, exact scan by `(space_id, key)`). The compose-only
+vectors are stored in `embedding_spaces`/`embedding_revisions`/`embeddings`/`embedding_failures` (pgvector, pending
+revision copy-on-write, atomic active revision/`snapshot_digest` publication, exact scan by active `(revision_id, key)`).
+Permanent per-key backfill errors are stored in `embedding_failures` and skipped; `embedding_backfill` is also queued on
+Hub startup when embedder and pgvector are configured. The compose-only
 embedder is stateless and serves only `POST /v2/compute` (audio/URL batch → vectors), `POST /text` (text → vector) and
 `GET /healthz`; the old store-backed routes (`POST /embed`, `GET /embed/{key}`, `/similarity`, `/vectors`,
 `/v2/profile`, `/v2/similarity`, `/v2/vectors`, `/v2/project`, `/v2/shadow`) return `410 Gone`. The `/v2/profile`,
 `/v2/similarity`, `/v2/vectors`, `/v2/project` and `/v2/shadow` contracts below are preserved inside the Hub
 (`app/mixes/vector_store.py`, `embedding_jobs.py`), as are `/similarity`, `/vectors`, `/text` and `/embed/{key}`
-semantics via the Hub store (`similarity_v1`, `vectors_v1`, `nearest_text_vector`, `embedding_status`); the Hub job
-`embedding_backfill` replaces the old enqueue. If the `vector` extension/tables are missing the sound term degrades
+semantics via the Hub store (`similarity_v1`, `vectors_v1`, `text_nearest`/`EmbedderClient.text_vector`,
+`nearest_text_vector`, `embedding_status`); the Hub job `embedding_backfill` replaces the old enqueue. Consumers read
+only the active published revision; an expired `space_id`/`snapshot_digest` raises `EmbedderSpaceExpired` (HTTP 409
+`{"detail": {"code": "stale_space", "space_id": ..., "model": ...}}`). Near-mean (zero/tiny residual) vectors are
+reported as missing, never NaN. If the `vector` extension/tables are missing the sound term degrades
 to `sim: null` and the taste map reports `reason: pgvector_unavailable`.
 
 The embedder's authenticated POST/GET routes are not public `/api` routes.

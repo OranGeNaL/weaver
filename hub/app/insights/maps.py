@@ -55,10 +55,15 @@ def facet_layout(cos: list[float]) -> tuple[float, float]:
 
 
 async def project(
-    p: V2Profile, keys: list[str], *, basis: str = "global", fit_keys: list[str] | None = None
+    p: V2Profile,
+    keys: list[str],
+    *,
+    basis: str = "global",
+    fit_keys: list[str] | None = None,
+    read_only: bool = False,
 ) -> tuple[embedder.GeometryProjection | None, str | None]:
     """`/v2/project` of `keys` against the profile's facets. The profile's geometry must be prepared; an expired space
-    is rebuilt once (`/v2/profile`), then the answer is (None, reason)."""
+    is rebuilt once (`/v2/profile`), then the answer is (None, reason). Admin insights pass `read_only=True`."""
     for attempt in range(2):
         if p.geometry is None:
             return None, p.geometry_reason or "down"
@@ -70,7 +75,7 @@ async def project(
         except embedder.EmbedderSpaceExpired:
             if attempt:
                 return None, "stale_space"
-            await prepare(p)
+            await prepare(p, read_only=read_only)
         except vector_store.VectorStoreUnavailable:
             return None, "pgvector_unavailable"
         except vector_store.SpaceUnavailable:
@@ -86,7 +91,7 @@ async def track_facet_cos(p: Profile, key: str) -> dict[str, float] | None:
     """The cosine of one track to every facet of the profile (facet id -> cos), or None without sound or a v2 profile."""
     if not isinstance(p, V2Profile) or p.geometry is None or not p.geometry.facets:
         return None
-    result, _ = await project(p, [key])
+    result, _ = await project(p, [key], read_only=True)
     got = result.facet_cos.get(key) if result else None
     return dict(zip((f.id for f in p.geometry.facets), got, strict=True)) if got else None
 
@@ -219,7 +224,9 @@ async def build(
     keys = sorted(layers)
     fit = [k for k in source_weights(p)[0] if k]
     own = basis == "user" and bool(fit)  # nothing to fit the personal axes on: the global ones
-    result, reason = await project(p, keys, basis="keys" if own else "global", fit_keys=fit if own else None)
+    result, reason = await project(
+        p, keys, basis="keys" if own else "global", fit_keys=fit if own else None, read_only=True
+    )
     if result is None:
         state_reason = reason if reason == "pgvector_unavailable" else f"embedder_{reason}"
         return {**out, "reason": state_reason}

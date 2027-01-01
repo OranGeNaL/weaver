@@ -540,6 +540,7 @@ PATHS = [
     "/api/admin/users/{u}/taste",
     "/api/admin/users/{u}/taste/tracks",
     "/api/admin/users/{u}/taste/track?key=lib:uK",
+    "/api/admin/users/{u}/taste/map",
     "/api/admin/taste/matrix",
     "/api/admin/users/{u}/mixes",
     "/api/admin/mixes/1",

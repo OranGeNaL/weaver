@@ -10,6 +10,7 @@ import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
+from alembic.util.exc import CommandError
 from sqlalchemy import inspect
 
 HUB_ROOT = Path(__file__).resolve().parent.parent
@@ -129,7 +130,27 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
     before_both = "k1a8f4e6c0b5"  # common base of embedding_vector_store and instance_settings
     engine = sa.create_engine(url)
     try:
+        command.upgrade(cfg, "head")
+        # The merge revision m4a7d2e9c1b3 has two parents; a relative -1 walk is ambiguous by design.
+        with pytest.raises(CommandError, match="Ambiguous walk"):
+            command.downgrade(cfg, "-1")
+        # The documented rollback command targets the common base explicitly and reverts both branches.
+        ext_marker = None
+        with engine.connect() as conn:
+            ext_marker = conn.execute(
+                sa.text("SELECT obj_description(oid, 'pg_extension') FROM pg_extension WHERE extname = 'vector'")
+            ).scalar_one_or_none()
+        if ext_marker == "homemusic:created-by-l2b9a5f7d1c6":
+            # an externally installed extension has no marker; downgrade must not drop it
+            with engine.begin() as conn:
+                conn.execute(sa.text("COMMENT ON EXTENSION vector IS 'external-install'"))
         command.downgrade(cfg, before_both)
+        if ext_marker is not None:
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(sa.text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).scalar_one_or_none()
+                    == 1
+                )
         tables = set(inspect(engine).get_table_names())
         assert (
             not {

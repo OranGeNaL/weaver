@@ -26,7 +26,8 @@ def source_weights(p: V2Profile):
     return positive, sorted(p.negative_keys())[:5000]
 
 
-async def prepare(p: V2Profile) -> None:
+async def prepare(p: V2Profile, *, read_only: bool = False) -> None:
+    """Prepare the profile geometry. `read_only` (admin insights) never enqueues backfill or inserts rows."""
     p.geometry = None
     p.geometry_reason = None
     if not embedder.configured():
@@ -43,11 +44,12 @@ async def prepare(p: V2Profile) -> None:
                 p.geometry = await vector_store.profile_v2(s, positive, negative)
             except vector_store.SpaceUnavailable:
                 p.geometry_reason = "stale_space"
-                enqueued = await embedding_jobs.enqueue_keys(s, [*positive, *negative]) is not None or enqueued
+                if not read_only:
+                    enqueued = await embedding_jobs.enqueue_keys(s, [*positive, *negative]) is not None or enqueued
             except vector_store.VectorStoreUnavailable:
                 p.geometry_reason = "pgvector_unavailable"
             else:
-                if p.geometry.missing:
+                if p.geometry.missing and not read_only:
                     enqueued = (
                         await embedding_jobs.enqueue_keys(s, p.geometry.missing, model=p.geometry.model) is not None
                         or enqueued

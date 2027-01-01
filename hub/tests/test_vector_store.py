@@ -17,7 +17,7 @@ from sqlalchemy import text
 from app.db import dispose, init_engine, session_scope
 from app.mixes import embedder, embedding_jobs, geometry, taste_select, vector_store
 from app.mixes.embedding_jobs import KIND
-from app.models import Embedding, EmbeddingSpace, Job, utcnow
+from app.models import Embedding, EmbeddingFailure, EmbeddingRevision, EmbeddingSpace, Job, utcnow
 from tests.support import FakeDeezer
 
 MODEL = "fake"
@@ -59,9 +59,10 @@ def random_vectors(n: int, dim: int = 8, seed: int = 42) -> dict[str, np.ndarray
 async def seed_space(rows: Mapping[str, Any], *, model: str = MODEL, version: int = VERSION) -> str:
     async with session_scope() as s:
         space = await vector_store.ensure_space(s, model, version)
+        revision = await vector_store.ensure_pending_revision(s, space.id)
         await vector_store.upsert_embeddings(
             s,
-            space.id,
+            revision.id,
             [{"key": k, "vector": np.asarray(v, dtype=float).tolist(), "model": model} for k, v in rows.items()],
         )
         await vector_store.publish_space(s, space.id, model)
@@ -85,16 +86,18 @@ async def test_space_identity_is_immutable_and_upsert_is_idempotent(db) -> None:
     vec = [0.6, 0.8]
     async with session_scope() as s:
         space = await vector_store.ensure_space(s, MODEL, VERSION)
-        await vector_store.upsert_embedding(s, space.id, "lib:u1", vec, model=MODEL, blob_sha256="a" * 64)
-        await vector_store.upsert_embedding(s, space.id, "lib:u1", vec, model=MODEL, blob_sha256="a" * 64)
-        await vector_store.upsert_embedding(s, space.id, "dz:7", vec, model=MODEL)
+        revision = await vector_store.ensure_pending_revision(s, space.id)
+        await vector_store.upsert_embedding(s, revision.id, "lib:u1", vec, model=MODEL, blob_sha256="a" * 64)
+        await vector_store.upsert_embedding(s, revision.id, "lib:u1", vec, model=MODEL, blob_sha256="a" * 64)
+        await vector_store.upsert_embedding(s, revision.id, "dz:7", vec, model=MODEL)
+        revision_id = revision.id
     async with session_scope() as s:
         spaces = (await s.execute(text("SELECT count(*) FROM embedding_spaces"))).scalar_one()
         rows = (
-            await s.execute(text("SELECT count(*) FROM embeddings WHERE space_id = :sid"), {"sid": a.id})
+            await s.execute(text("SELECT count(*) FROM embeddings WHERE revision_id = :rev"), {"rev": revision_id})
         ).scalar_one()
-        lib = await s.get(Embedding, (a.id, "lib:u1"))
-        dz = await s.get(Embedding, (a.id, "dz:7"))
+        lib = await s.get(Embedding, (revision_id, "lib:u1"))
+        dz = await s.get(Embedding, (revision_id, "dz:7"))
     assert spaces == 3  # the two extra spaces are still pending, no new one was created by the upserts
     assert rows == 2
     assert lib is not None and lib.track_uid == "u1" and lib.blob_sha256 == "a" * 64 and len(lib.vector) == 2
@@ -103,6 +106,8 @@ async def test_space_identity_is_immutable_and_upsert_is_idempotent(db) -> None:
     async with session_scope() as s:
         with pytest.raises(vector_store.SpaceUnavailable):
             await vector_store.load_space(s, MODEL, VERSION)
+        with pytest.raises(vector_store.SpaceUnavailable):
+            await vector_store.vectors_v1(s, ["lib:u1"], model=MODEL)
 
 
 async def test_publish_snapshot_digest_is_atomic_and_content_addressed(db) -> None:
@@ -116,11 +121,13 @@ async def test_publish_snapshot_digest_is_atomic_and_content_addressed(db) -> No
         # order of rows does not matter, content does
         assert digest == vector_store.snapshot_digest(MODEL, [("dz:2", [0.0, 1.0]), ("dz:1", [1.0, 0.0])])
         assert digest != vector_store.snapshot_digest(MODEL, [("dz:1", [1.0, 0.0])])
-        # a later batch keeps the space id, and publication only happens in publish_space
-        await vector_store.upsert_embedding(s, sid, "dz:3", [0.5, 0.5], model=MODEL)
+        # a later batch goes to a pending revision: active rows/digest stay unchanged until publication
+        await vector_store.append_embeddings(s, sid, [{"key": "dz:3", "vector": [0.5, 0.5], "model": MODEL}])
     async with session_scope() as s:
         still = await s.get(EmbeddingSpace, sid)
         assert still is not None and still.snapshot_digest == digest
+        assert "dz:3" not in await vector_store.existing_keys(s, sid, ["dz:1", "dz:2", "dz:3"])
+        assert set(await vector_store.vectors_v1(s, ["dz:1", "dz:2", "dz:3"], model=MODEL)) == {"dz:1", "dz:2"}
         new_digest = await vector_store.publish_space(s, sid, MODEL)
     assert new_digest != digest
     async with session_scope() as s:
@@ -134,18 +141,20 @@ async def test_exact_similarity_query_uses_the_space_key_btree_index(db) -> None
     rows = random_vectors(50, dim=8)
     sid = await seed_space(rows)
     async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None and space.active_revision_id is not None
         await s.execute(text("SET LOCAL enable_seqscan = off"))
         plan = (
             await s.execute(
                 text(
                     "EXPLAIN (FORMAT JSON) SELECT key, vector FROM embeddings "
-                    "WHERE space_id = :sid AND key = ANY(:keys)"
+                    "WHERE revision_id = :rev AND key = ANY(:keys)"
                 ),
-                {"sid": sid, "keys": ["dz:1", "dz:2", "lib:u1"]},
+                {"rev": space.active_revision_id, "keys": ["dz:1", "dz:2", "lib:u1"]},
             )
         ).scalar_one()
     rendered = json.dumps(plan)
-    assert "uq_embeddings_space_key" in rendered
+    assert "uq_embeddings_revision_key" in rendered
     assert "Index" in rendered
 
 
@@ -331,7 +340,10 @@ async def test_backfill_partial_failure_keeps_pending_and_resumes_with_written_r
     async with session_scope() as s:
         space = await s.get(EmbeddingSpace, vector_store.space_id_for(MODEL, VERSION))
         assert space is not None and space.state == "pending" and space.snapshot_digest is None
-        assert set(await vector_store.existing_keys(s, space.id, ["dz:1", "dz:2"])) == {"dz:1"}
+        pending = await vector_store.get_pending_revision(s, space.id)
+        assert pending is not None
+        assert set(await vector_store.existing_keys_in_revision(s, pending.id, ["dz:1", "dz:2"])) == {"dz:1"}
+        assert await vector_store.existing_keys(s, space.id, ["dz:1", "dz:2"]) == set()
     # retry: the already committed dz:1 is reused, only dz:2 is sent to the embedder, then the revision publishes
     fake_embedder["answers"]["dz:2"] = [1.0, 0.0]
     calls_before = len(fake_embedder["calls"])
@@ -535,3 +547,232 @@ async def test_transitional_embed_status_and_text_nearest(db) -> None:
             s, vectors["dz:1"].tolist(), limit=5, prefix="lib:", model=MODEL
         )
         assert {k for k, _ in prefixed} == {"lib:u1", "lib:u2"}
+
+
+# --- blockers: pending revision atomicity, stale 409, permanent errors, near-mean, text wrapper -------------
+
+
+async def test_pending_revision_partial_failure_keeps_previous_snapshot_and_switches_atomically(db, fake_embedder):
+    old = unit(np.asarray([0.6, 0.8]))
+    sid = await seed_space({"dz:1": old, "dz:keep": unit(np.asarray([0.0, 1.0]))})
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None and space.active_revision_id is not None
+        old_digest = space.snapshot_digest
+        old_revision = space.active_revision_id
+        profile = await vector_store.profile_v2(s, {"dz:1": 2.0}, [])
+        old_vec = (await vector_store.vectors_v1(s, ["dz:1"], model=MODEL))["dz:1"]
+
+    fake_embedder["answers"].update(
+        {
+            "dz:1": unit(np.asarray([1.0, 0.0])).tolist(),
+            "dz:2": RuntimeError("HTTP 503 busy"),
+        }
+    )
+    job = await _job(
+        {"model": MODEL, "geometry_version": VERSION, "keys": ["dz:1", "dz:2"], "batch_size": 64, "mode": "keys"}
+    )
+    with pytest.raises(RuntimeError, match="частичный сбой"):
+        await embedding_jobs.handle_embedding_backfill(job)
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None
+        assert space.state == "active" and space.snapshot_digest == old_digest
+        assert space.active_revision_id == old_revision
+        # consumers still see the previous published values, not the pending write
+        assert (await vector_store.vectors_v1(s, ["dz:1"], model=MODEL))["dz:1"] == pytest.approx(old_vec, abs=1e-6)
+        assert (await vector_store.embedding_status(s, "dz:1", model=MODEL))["has_vector"] is True
+        assert "dz:2" not in await vector_store.existing_keys(s, sid, ["dz:2"])
+        pending = await vector_store.get_pending_revision(s, sid)
+        assert pending is not None and pending.state == "pending"
+        assert set(await vector_store.existing_keys_in_revision(s, pending.id, ["dz:1", "dz:2"])) == {"dz:1"}
+
+    # retry succeeds: publication switches active revision and digest in one transaction
+    fake_embedder["answers"]["dz:2"] = unit(np.asarray([0.0, 1.0])).tolist()
+    await embedding_jobs.handle_embedding_backfill(job)
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None and space.state == "active"
+        assert space.snapshot_digest is not None and space.snapshot_digest != old_digest
+        assert space.active_revision_id != old_revision
+        old_rev = await s.get(EmbeddingRevision, old_revision)
+        assert old_rev is not None and old_rev.state == "superseded"
+        assert set(await vector_store.existing_keys(s, sid, ["dz:1", "dz:2", "dz:keep"])) == {
+            "dz:1",
+            "dz:2",
+            "dz:keep",
+        }
+        # a profile pinned to the previous snapshot gets 409 stale_space
+        with pytest.raises(embedder.EmbedderSpaceExpired) as exc:
+            await vector_store.similarity_v2(s, ["dz:1"], profile)
+        with pytest.raises(embedder.EmbedderSpaceExpired) as exc2:
+            await vector_store.vectors_v2(s, ["dz:1"], profile)
+    assert exc.value.status_code == 409 and exc.value.code == "stale_space"
+    assert exc.value.detail == {"code": "stale_space", "space_id": sid, "model": MODEL}
+    assert exc2.value.status_code == 409
+
+
+async def test_concurrent_publication_is_serialized_and_stale_revision_is_rejected(db) -> None:
+    import asyncio
+
+    sid = await seed_space({"dz:1": unit(np.asarray([1.0, 0.0]))})
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None and space.active_revision_id is not None
+        old_revision = space.active_revision_id
+        old_digest = space.snapshot_digest
+        revision = await vector_store.ensure_pending_revision(s, sid)
+        await vector_store.upsert_embedding(s, revision.id, "dz:2", unit(np.asarray([0.0, 1.0])).tolist(), model=MODEL)
+        new_revision = revision.id
+
+    first, second = await asyncio.gather(
+        vector_store.publish_space_scope(sid, MODEL, revision_id=new_revision),
+        vector_store.publish_space_scope(sid, MODEL, revision_id=new_revision),
+    )
+    assert first == second and first != old_digest
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, sid)
+        assert space is not None and space.active_revision_id == new_revision
+        active_count = (
+            await s.execute(
+                text("SELECT count(*) FROM embedding_revisions WHERE space_id = :sid AND state = 'active'"),
+                {"sid": sid},
+            )
+        ).scalar_one()
+        assert active_count == 1
+        # consumers pinned to the superseded revision/digest are stale (409)
+        with pytest.raises(embedder.EmbedderSpaceExpired) as exc:
+            await vector_store.load_space(s, MODEL, VERSION, space_id=sid, snapshot_digest=old_digest)
+        assert exc.value.status_code == 409 and exc.value.code == "stale_space"
+        # publishing the already-superseded revision fails with stale_space instead of reviving it
+        with pytest.raises(embedder.EmbedderSpaceExpired) as stale:
+            await vector_store.publish_revision(s, sid, old_revision, MODEL)
+        assert stale.value.status_code == 409
+        space_after = await s.get(EmbeddingSpace, sid)
+        assert space_after is not None and space_after.active_revision_id == new_revision
+
+
+async def test_permanent_key_error_is_recorded_published_and_not_retried(db, fake_embedder) -> None:
+    good_a = unit(np.asarray([1.0, 0.0])).tolist()
+    good_b = unit(np.asarray([0.0, 1.0])).tolist()
+    fake_embedder["answers"].update({"dz:1": good_a, "dz:bad": RuntimeError("HTTP 410 Gone"), "dz:2": good_b})
+    job = await _job(
+        {
+            "model": MODEL,
+            "geometry_version": VERSION,
+            "keys": ["dz:1", "dz:bad", "dz:2"],
+            "batch_size": 64,
+            "mode": "keys",
+        }
+    )
+    await embedding_jobs.handle_embedding_backfill(job)
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, vector_store.space_id_for(MODEL, VERSION))
+        assert space is not None and space.state == "active" and space.snapshot_digest is not None
+        assert set(await vector_store.existing_keys(s, space.id, ["dz:1", "dz:bad", "dz:2"])) == {
+            "dz:1",
+            "dz:2",
+        }
+        failure = await s.get(EmbeddingFailure, (space.id, "dz:bad"))
+        assert failure is not None and "410" in failure.error
+        assert await embedding_jobs.enqueue_keys(s, ["dz:bad"], model=MODEL) is None
+    calls = len(fake_embedder["calls"])
+    await embedding_jobs.handle_embedding_backfill(job)
+    assert len(fake_embedder["calls"]) == calls  # the permanent key is not retried forever
+    async with session_scope() as s:
+        active = (await s.execute(text("SELECT count(*) FROM embedding_revisions WHERE state = 'active'"))).scalar_one()
+        assert active == 1
+
+
+async def test_transient_error_is_retried_after_permanent_key_is_skipped(db, fake_embedder) -> None:
+    good = unit(np.asarray([1.0, 0.0])).tolist()
+    fake_embedder["answers"].update(
+        {"dz:good": good, "dz:bad": RuntimeError("HTTP 404 not found"), "dz:later": RuntimeError("HTTP 503 busy")}
+    )
+    job = await _job(
+        {
+            "model": MODEL,
+            "geometry_version": VERSION,
+            "keys": ["dz:good", "dz:bad", "dz:later"],
+            "batch_size": 64,
+            "mode": "keys",
+        }
+    )
+    with pytest.raises(RuntimeError, match="частичный сбой"):
+        await embedding_jobs.handle_embedding_backfill(job)
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, vector_store.space_id_for(MODEL, VERSION))
+        assert space is not None and space.state == "pending"
+        assert await s.get(EmbeddingFailure, (space.id, "dz:bad")) is not None
+        assert await s.get(EmbeddingFailure, (space.id, "dz:later")) is None
+    fake_embedder["answers"]["dz:later"] = unit(np.asarray([0.0, 1.0])).tolist()
+    calls_before = len(fake_embedder["calls"])
+    await embedding_jobs.handle_embedding_backfill(job)
+    sent = [item["key"] for call in fake_embedder["calls"][calls_before:] for item in call["items"]]
+    assert sent == ["dz:later"]
+    async with session_scope() as s:
+        space = await s.get(EmbeddingSpace, vector_store.space_id_for(MODEL, VERSION))
+        assert space is not None and space.state == "active"
+        assert set(await vector_store.existing_keys(s, space.id, ["dz:good", "dz:bad", "dz:later"])) == {
+            "dz:good",
+            "dz:later",
+        }
+
+
+async def test_near_mean_vector_returns_missing_instead_of_nan_validation_error(db) -> None:
+    base = np.float32(1.0)
+    up = np.nextafter(base, np.float32(2.0))
+    down = np.nextafter(base, np.float32(0.0))
+    # all vectors sit within a few float32 ulps of the mean: geometry normalises them, SQL is near the mean
+    rows = {
+        "dz:a": [float(base), 0.0, 0.0, 0.0],
+        "dz:b": [float(up), 0.0, 0.0, 0.0],
+        "dz:c": [float(down), 0.0, 0.0, 0.0],
+    }
+    await seed_space(rows)
+    async with session_scope() as s:
+        profile = await vector_store.profile_v2(s, {"dz:a": 2.0, "dz:c": 1.0}, [])
+        sim = await vector_store.similarity_v2(s, ["dz:a", "dz:b", "dz:c", "dz:missing"], profile)
+        vecs = await vector_store.vectors_v2(s, ["dz:a", "dz:b", "dz:c"], profile)
+    # near-mean residuals are reported as missing, never NaN ValidationError
+    assert set(sim.missing) == {"dz:a", "dz:b", "dz:c", "dz:missing"}
+    assert sim.results == []
+    assert all(np.isfinite(r.pos) and np.isfinite(r.neg) and np.isfinite(r.score) for r in sim.results)
+    assert set(sim.diagnostics.zero_residual) >= {"dz:a", "dz:b", "dz:c"}
+    assert vecs.vectors == {}
+    assert set(vecs.missing) == {"dz:a", "dz:b", "dz:c"}
+
+
+async def test_text_nearest_wrapper_uses_stateless_text_endpoint(db, monkeypatch) -> None:
+    vectors = random_vectors(6, dim=8)
+    await seed_space(vectors)
+
+    async def fake_text_vector(self, text):
+        assert text == "calm piano"
+        return embedder.TextVector(model=MODEL, dim=8, vector=vectors["dz:1"].tolist())
+
+    monkeypatch.setattr(embedder.EmbedderClient, "text_vector", fake_text_vector)
+    got = await vector_store.text_nearest("calm piano", limit=2, model=MODEL)
+    assert got[0][0] == "dz:1" and got[0][1] == pytest.approx(1.0, abs=1e-4)
+    assert len(got) == 2
+
+    async def wrong_model(self, text):
+        return embedder.TextVector(model="other", dim=8, vector=vectors["dz:1"].tolist())
+
+    monkeypatch.setattr(embedder.EmbedderClient, "text_vector", wrong_model)
+    with pytest.raises(embedder.EmbedderDown, match="модель embedder"):
+        await vector_store.text_nearest("calm piano", model=MODEL)
+
+
+async def test_startup_backfill_production_trigger_queues_once(db, monkeypatch) -> None:
+    monkeypatch.setenv("EMBEDDER_URL", "http://embedder.test")
+    from app import config
+
+    config.get_settings.cache_clear()
+    job = await embedding_jobs.startup_backfill(model=MODEL)
+    assert job is not None and (job.payload_json or {})["mode"] == "missing"
+    assert job.priority < 0
+    assert await embedding_jobs.startup_backfill(model=MODEL) is None  # dedup one scan per space
+    monkeypatch.setenv("EMBEDDER_URL", "")
+    config.get_settings.cache_clear()
+    assert await embedding_jobs.startup_backfill(model=MODEL) is None

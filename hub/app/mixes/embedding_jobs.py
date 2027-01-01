@@ -2,14 +2,16 @@
 
 The Hub owns the queue and the Postgres vector store; the embedder only computes a vector from audio/URL.
 The handler batches keys (default 64), never holds a DB transaction during the slow HTTP compute, upserts each
-successful batch in a short transaction and publishes `snapshot_digest` atomically only after all needed vectors
-of the revision are written. A partial failure keeps the previous published revision active and leaves the
-successful rows for the next idempotent attempt.
+successful batch into the space's pending revision in a short transaction and publishes that revision atomically
+only after all needed vectors of the revision are written. A partial transient failure keeps the previous published
+revision active and leaves successful rows for the next idempotent attempt; permanent per-key errors (missing
+source, HTTP 4xx, bad preview) are recorded as failures and don't block the remaining keys or retry forever.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -20,13 +22,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import session_scope
 from app.jobs.queue import PRIORITY_IMPORT, PermanentError, enqueue, handler, notify
 from app.mixes import embedder, geometry, vector_store
-from app.models import Blob, Embedding, Job, Track, utcnow
+from app.models import Embedding, EmbeddingFailure, Job, Track, utcnow
 
 log = logging.getLogger(__name__)
 
 KIND = "embedding_backfill"
 BATCH_KEYS = 64
 PRIORITY_EMBEDDING = PRIORITY_IMPORT
+
+_HTTP_STATUS = re.compile(r"\bHTTP\s+(\d{3})\b", re.IGNORECASE)
+_PERMANENT_MARKERS = (
+    "url must be http",
+    "no such file",
+    "outside the library",
+    "decode failed",
+    "too short",
+    "larger than",
+    "у трека нет превью",
+    "неизвестный формат",
+    "файл трека не найден",
+    "превью deezer недоступно",
+    "некорректный вектор",
+)
+
+
+def is_permanent_error(error: str) -> bool:
+    """Whether a per-key embedding/source error is permanent for the current content (no retry loop)."""
+    text = str(error or "")
+    match = _HTTP_STATUS.search(text)
+    if match:
+        code = int(match.group(1))
+        if 400 <= code < 500 and code not in (408, 425, 429):
+            return True
+    lowered = text.lower()
+    return any(marker in lowered for marker in _PERMANENT_MARKERS)
 
 
 async def _covered_keys(s: AsyncSession, space_id: str) -> set[str]:
@@ -56,10 +85,15 @@ async def enqueue_keys(
         return None
     model, version = vector_store.model_version(model, geometry_version)
     space = await vector_store.ensure_space(s, model, version)
+    if force:
+        await vector_store.clear_failures(s, space.id, wanted)
     if not force:
         present = await vector_store.existing_keys(s, space.id, wanted)
         covered = await _covered_keys(s, space.id)
         wanted = [k for k in wanted if k not in present and k not in covered]
+        blob_shas = await vector_store.blob_shas_for_keys(s, wanted)
+        failed = await vector_store.failed_keys(s, space.id, wanted, model=model, blob_shas=blob_shas)
+        wanted = [k for k in wanted if k not in failed]
     else:
         covered = await _covered_keys(s, space.id)
         wanted = [k for k in wanted if k not in covered]
@@ -99,6 +133,8 @@ async def enqueue_keys_scope(
 
 
 async def library_keys(s: AsyncSession) -> list[str]:
+    from app.models import Blob
+
     rows = (
         await s.execute(
             select(Track.uid)
@@ -110,17 +146,28 @@ async def library_keys(s: AsyncSession) -> list[str]:
     return [f"lib:{uid}" for uid in rows]
 
 
-async def library_missing_keys(s: AsyncSession, space_id: str, model: str, limit: int = BATCH_KEYS) -> list[str]:
-    """Library keys with no vector, a changed blob or another model, deterministic order, at most `limit`."""
-    cond = and_(
-        Embedding.space_id == space_id,
-        Embedding.key == func.concat("lib:", Track.uid),
+async def library_missing_keys(
+    s: AsyncSession, space_id: str, revision_id: str, model: str, limit: int = BATCH_KEYS
+) -> list[str]:
+    """Library keys missing in the working revision (or changed blob/model), excluding permanent failures."""
+    from app.models import Blob
+
+    cond = and_(Embedding.revision_id == revision_id, Embedding.key == func.concat("lib:", Track.uid))
+    fail_cond = and_(
+        EmbeddingFailure.space_id == space_id,
+        EmbeddingFailure.key == func.concat("lib:", Track.uid),
+    )
+    failure_matches = and_(
+        EmbeddingFailure.key.is_not(None),
+        EmbeddingFailure.model == model,
+        EmbeddingFailure.blob_sha256.is_not_distinct_from(Blob.sha256),
     )
     rows = (
         await s.execute(
             select(Track.uid)
             .join(Blob, Blob.id == Track.blob_id)
             .outerjoin(Embedding, cond)
+            .outerjoin(EmbeddingFailure, fail_cond)
             .where(
                 Track.deleted_at.is_(None),
                 Blob.status == "committed",
@@ -129,6 +176,7 @@ async def library_missing_keys(s: AsyncSession, space_id: str, model: str, limit
                     Embedding.model != model,
                     Embedding.blob_sha256.is_distinct_from(Blob.sha256),
                 ),
+                ~failure_matches,
             )
             .order_by(Track.uid)
             .limit(limit)
@@ -185,21 +233,16 @@ async def enqueue_library_backfill_scope(
         return None
 
 
+async def startup_backfill(*, model: str | None = None, geometry_version: int | None = None) -> Job | None:
+    """Production trigger: queue the library backfill on startup when the embedder and pgvector are usable."""
+    if not embedder.configured():
+        log.info("embedding_backfill startup skipped: EMBEDDER_URL не настроен")
+        return None
+    return await enqueue_library_backfill_scope(model=model, geometry_version=geometry_version)
+
+
 async def _blob_shas(s: AsyncSession, keys: Sequence[str]) -> dict[str, str | None]:
-    uids = [k[4:] for k in keys if k.startswith("lib:")]
-    out: dict[str, str | None] = {k: None for k in keys}
-    if not uids:
-        return out
-    rows = (
-        await s.execute(
-            select(Track.uid, Blob.sha256)
-            .join(Blob, Blob.id == Track.blob_id)
-            .where(Track.uid.in_(uids), Track.deleted_at.is_(None), Blob.status == "committed")
-        )
-    ).all()
-    for uid, sha in rows:
-        out[f"lib:{uid}"] = str(sha) if sha else None
-    return out
+    return await vector_store.blob_shas_for_keys(s, keys)
 
 
 async def _resolve_sources(
@@ -241,8 +284,9 @@ async def _resolve_sources(
                 continue
             try:
                 url = await svc.deezer.preview_url(ref_id)
-            except Exception:
-                url = None
+            except Exception as exc:
+                errors[key] = f"ошибка получения превью Deezer: {type(exc).__name__}: {exc}"
+                continue
             if not url:
                 errors[key] = "у трека нет превью Deezer"
                 continue
@@ -299,88 +343,114 @@ async def handle_embedding_backfill(job: Job) -> None:
     if not embedder.configured():
         raise PermanentError("EMBEDDER_URL не настроен: вектор не вычислить")
 
+    rest: list[str] = []
+    batch: list[str] = []
     async with session_scope() as s:
         space = await vector_store.ensure_space(s, model, version)
         space_id = space.id
-
-    rest: list[str] = []
-    if mode == "missing" and not keys:
-        async with session_scope() as s:
-            batch = await library_missing_keys(s, space_id, model, batch_size)
-        if not batch:
-            await vector_store.publish_space_scope(space_id, model)
-            return
-    else:
-        async with session_scope() as s:
-            existing = await vector_store.existing_rows(s, space_id, keys)
-            blob_shas = await _blob_shas(s, keys)
-        work: list[str] = []
-        for key in keys:
-            row = existing.get(key)
-            if row is not None and row.model == model:
-                expected_sha = blob_shas.get(key)
-                if key.startswith("lib:"):
-                    if expected_sha is not None and row.blob_sha256 == expected_sha:
-                        continue
-                elif row.blob_sha256 is None:
+        revision = await vector_store.ensure_pending_revision(s, space_id)
+        revision_id = revision.id
+        if mode == "missing" and not keys:
+            batch = await library_missing_keys(s, space_id, revision_id, model, batch_size)
+        else:
+            existing = await vector_store.existing_rows(s, revision_id, keys)
+            blob_shas = await vector_store.blob_shas_for_keys(s, keys)
+            failed = await vector_store.failed_keys(s, space_id, keys, model=model, blob_shas=blob_shas)
+            work: list[str] = []
+            for key in keys:
+                if key in failed:
                     continue
-            work.append(key)
-        batch, rest = work[:batch_size], work[batch_size:]
-        if not batch:
-            if rest:
-                await _continuation(model, version, space_id, keys=rest, mode="keys", batch_size=batch_size)
-            else:
-                await vector_store.publish_space_scope(space_id, model)
+                row = existing.get(key)
+                if row is not None and row.model == model:
+                    expected_sha = blob_shas.get(key)
+                    if key.startswith("lib:"):
+                        if expected_sha is not None and row.blob_sha256 == expected_sha:
+                            continue
+                    elif row.blob_sha256 is None:
+                        continue
+                work.append(key)
+            batch, rest = work[:batch_size], work[batch_size:]
+
+    if not batch:
+        if rest:
+            await _continuation(model, version, space_id, keys=rest, mode="keys", batch_size=batch_size)
             return
+        if mode == "missing":
+            async with session_scope() as s:
+                more = await library_missing_keys(s, space_id, revision_id, model, batch_size)
+            if more:
+                await _continuation(model, version, space_id, mode="missing", batch_size=batch_size)
+                return
+        await vector_store.publish_space_scope(space_id, model, revision_id=revision_id)
+        return
 
     items, blob_map, source_errors = await _resolve_sources(batch)
-    if not items:
-        raise RuntimeError(f"embedding_backfill: нет источников для {sorted(source_errors)[:5]}")
-    # Slow HTTP/GPU compute: outside any DB session/transaction.
-    async with embedder.EmbedderClient() as client:
-        result = await client.compute(items)
-    if result.model and result.model != model:
-        raise PermanentError(f"модель embedder {result.model!r} не совпадает с пространством {model!r}")
-
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = dict(source_errors)
-    errors.update({r.key: r.error for r in result.rejected})
-    for item in items:
-        key = item["key"]
-        computed = result.results.get(key)
-        if computed is None:
-            errors.setdefault(key, "вектор не получен")
-            continue
-        values = computed.vector
-        if not _valid_vector(values) or (result.dim > 0 and len(values) != result.dim):
-            errors[key] = "некорректный вектор"
-            continue
-        rows.append(
-            {
-                "key": key,
-                "vector": list(values),
-                "model": model,
-                "blob_sha256": blob_map.get(key),
-                "track_uid": key[4:] if key.startswith("lib:") else None,
-            }
-        )
-    if rows:
-        async with session_scope() as s:
-            await vector_store.upsert_embeddings(s, space_id, rows, updated_at=utcnow())
-    if errors:
-        # Commit successful rows above, publish nothing: the queue retries with backoff (idempotent resume).
-        raise RuntimeError(f"embedding_backfill: частичный сбой {dict(sorted(errors.items())[:5])}"[:500])
+    if items:
+        # Slow HTTP/GPU compute: outside any DB session/transaction.
+        async with embedder.EmbedderClient() as client:
+            result = await client.compute(items)
+        if result.model and result.model != model:
+            raise PermanentError(f"модель embedder {result.model!r} не совпадает с пространством {model!r}")
+        errors.update({r.key: r.error for r in result.rejected})
+        for item in items:
+            key = item["key"]
+            computed = result.results.get(key)
+            if computed is None:
+                errors.setdefault(key, "вектор не получен")
+                continue
+            values = computed.vector
+            if not _valid_vector(values) or (result.dim > 0 and len(values) != result.dim):
+                errors[key] = "некорректный вектор"
+                continue
+            rows.append(
+                {
+                    "key": key,
+                    "vector": list(values),
+                    "model": model,
+                    "blob_sha256": blob_map.get(key),
+                    "track_uid": key[4:] if key.startswith("lib:") else None,
+                }
+            )
+    permanent = {k: e for k, e in errors.items() if is_permanent_error(e)}
+    transient = {k: e for k, e in errors.items() if k not in permanent}
+    successful = [str(r["key"]) for r in rows]
+    async with session_scope() as s:
+        if permanent:
+            await vector_store.record_failures(
+                s,
+                space_id,
+                [
+                    {
+                        "key": key,
+                        "error": error,
+                        "model": model,
+                        "blob_sha256": blob_map.get(key),
+                    }
+                    for key, error in permanent.items()
+                ],
+            )
+        if successful:
+            await vector_store.clear_failures(s, space_id, successful)
+        if rows:
+            revision_id = await vector_store.append_embeddings(s, space_id, rows, updated_at=utcnow())
+
+    if transient:
+        # Commit successful rows/permanent failures above, publish nothing for transient errors: the queue retries
+        # with backoff (idempotent resume); permanent keys are skipped on the next attempt.
+        raise RuntimeError(f"embedding_backfill: частичный сбой {dict(sorted(transient.items())[:5])}"[:500])
 
     if rest:
         await _continuation(model, version, space_id, keys=rest, mode="keys", batch_size=batch_size)
         return
     if mode == "missing":
         async with session_scope() as s:
-            more = await library_missing_keys(s, space_id, model, batch_size)
+            more = await library_missing_keys(s, space_id, revision_id, model, batch_size)
         if more:
             await _continuation(model, version, space_id, mode="missing", batch_size=batch_size)
             return
-    await vector_store.publish_space_scope(space_id, model)
+    await vector_store.publish_space_scope(space_id, model, revision_id=revision_id)
 
 
 async def shadow_sound(
@@ -436,6 +506,7 @@ async def shadow_sound(
     return embedder.ShadowSound(
         model=space.model,
         space_id=space.space_id,
+        snapshot_digest=space.snapshot_digest,
         dim=space.dim,
         v1=v1,
         v2=v2,

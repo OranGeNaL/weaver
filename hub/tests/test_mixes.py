@@ -858,3 +858,27 @@ async def test_v2_shadow_does_not_repeat_build_services(env, monkeypatch, shadow
         jobs = list((await s.execute(select(Job).where(Job.kind == "download_item"))).scalars())
     active_downloads = [row for row in rows if row.state == "active" and row.download_item_id]
     assert len(jobs) == len(downloads) == len(active_downloads)
+
+
+async def test_recommendation_get_endpoints_do_not_write_to_the_database(env) -> None:
+    from sqlalchemy import event as sa_event
+
+    from app.db import engine
+
+    await add_user("reader")
+    writes: list[str] = []
+
+    def spy(_conn, _cursor, statement, *_args):
+        if statement.lstrip().split(" ", 1)[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
+            writes.append(statement)
+
+    async with app_client(env["app"], login=("reader", "pw")) as client:
+        # the login itself may update last_seen; all GETs below must not write
+        sa_event.listen(engine().sync_engine, "before_cursor_execute", spy)
+        try:
+            for url in ("/api/mixes/today", "/api/mixes/settings", "/api/taste/onboarding"):
+                r = await client.get(url)
+                assert r.status_code == 200, (url, r.text)
+        finally:
+            sa_event.remove(engine().sync_engine, "before_cursor_execute", spy)
+    assert writes == []

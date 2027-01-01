@@ -246,3 +246,104 @@ def test_facet_layout_anchors_and_center():
     # two equally close facets: halfway between their anchors
     mid = facet_layout([0.7, 0.7, 0])
     assert mid == pytest.approx(((ring[0][0] + ring[1][0]) / 2, (ring[0][1] + ring[1][1]) / 2))
+
+
+async def test_admin_taste_get_endpoints_are_read_only_with_available_store_and_missing_keys(hub, monkeypatch):  # noqa: F811
+    from sqlalchemy import event as sa_event
+
+    from app.db import engine
+    from app.mixes import vector_store
+
+    await listeners(hub["ids"])
+    monkeypatch.setenv("EMBEDDER_URL", BASE)
+    get_settings.cache_clear()
+
+    async def store_available(_s):
+        return True
+
+    async def profile_v2(_s, positives, negatives, **_kw):
+        return embedder.GeometryProfile(
+            **{
+                **profile_body(),
+                "missing": ["dz:missing", "lib:missing"],
+                "diagnostics": {"available": 1, "zero_residual": [], "invalid": []},
+            }
+        )
+
+    async def project_v2(_s, keys, profile, *, basis="global", fit_keys=None):
+        found = [k for k in keys if k in COS]
+        return embedder.GeometryProjection(
+            model=profile.model,
+            space_id=profile.space_id,
+            dim=profile.dim,
+            basis=basis,
+            explained=[0.4, 0.2],
+            points={k: XY[k] for k in found},
+            facets={"fa": [1.0, 0.0], "fb": [-1.0, 0.0]},
+            facet_cos={k: COS[k] for k in found},
+            missing=[k for k in keys if k not in COS],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
+        )
+
+    monkeypatch.setattr(vector_store, "store_available", store_available)
+    monkeypatch.setattr(vector_store, "profile_v2", profile_v2)
+    monkeypatch.setattr(vector_store, "project_v2", project_v2)
+    writes: list[str] = []
+
+    def spy(_conn, _cursor, statement, *_args):
+        if statement.lstrip().split(" ", 1)[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
+            writes.append(statement)
+
+    sa_event.listen(engine().sync_engine, "before_cursor_execute", spy)
+    try:
+        u = hub["ids"]["anna"]
+        for url in (
+            f"/api/admin/users/{u}/taste",
+            f"/api/admin/users/{u}/taste/track?key=lib:uK",
+            f"/api/admin/users/{u}/taste/tracks",
+            f"/api/admin/users/{u}/taste/map",
+            f"/api/admin/users/{u}/taste/map?basis=user",
+        ):
+            r = await hub["admin"].get(url)
+            assert r.status_code == 200, (url, r.text)
+        body = (await hub["admin"].get(f"/api/admin/users/{u}/taste/map")).json()
+        assert body["available"] is True and body["space_id"] == "snap"
+    finally:
+        sa_event.remove(engine().sync_engine, "before_cursor_execute", spy)
+    assert writes == []
+
+
+async def test_admin_taste_get_on_stale_or_empty_space_does_not_enqueue(hub, monkeypatch):  # noqa: F811
+    from sqlalchemy import event as sa_event
+
+    from app.db import engine
+    from app.mixes import vector_store
+
+    await listeners(hub["ids"])
+    monkeypatch.setenv("EMBEDDER_URL", BASE)
+    get_settings.cache_clear()
+
+    async def store_available(_s):
+        return True
+
+    async def space_unavailable(*_a, **_kw):
+        raise vector_store.SpaceUnavailable("no active space")
+
+    monkeypatch.setattr(vector_store, "store_available", store_available)
+    monkeypatch.setattr(vector_store, "profile_v2", space_unavailable)
+    writes: list[str] = []
+
+    def spy(_conn, _cursor, statement, *_args):
+        if statement.lstrip().split(" ", 1)[0].upper() in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
+            writes.append(statement)
+
+    sa_event.listen(engine().sync_engine, "before_cursor_execute", spy)
+    try:
+        u = hub["ids"]["anna"]
+        taste = (await hub["admin"].get(f"/api/admin/users/{u}/taste")).json()
+        assert taste["facets"] is None and taste["embedder"] == "stale_space"
+        body = (await hub["admin"].get(f"/api/admin/users/{u}/taste/map")).json()
+        assert body["available"] is False and body["reason"] == "embedder_stale_space"
+    finally:
+        sa_event.remove(engine().sync_engine, "before_cursor_execute", spy)
+    assert writes == []

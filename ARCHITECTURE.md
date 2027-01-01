@@ -430,10 +430,10 @@ schedule_loop
 - `mixes/core.py` — жизненный цикл микса, плейлист, загрузки, очистка;
 - `mixes/resolve.py` — сопоставление «исполнитель — название» с каталогом;
 - `mixes/sources.py` — Last.fm, YouTube Music radio, Yandex;
-- `mixes/embedder.py` — клиент embedder (`POST /v2/compute`: пачка `items [{key, url|path}]` → `results {key: {vector, seconds}}` и `rejected [{key, error}]`) и модели геометрии вкуса;
-- `mixes/vector_store.py` — владелец таблиц `embedding_spaces`/`embeddings`, идемпотентный upsert, атомарная публикация `snapshot_digest`, exact SQL similarity (v1/v2), деградация без pgvector;
+- `mixes/embedder.py` — клиент embedder (`POST /v2/compute`: пачка `items [{key, url|path}]` → `results {key: {vector, seconds}}` и `rejected [{key, error}]`; `POST /text` → вектор) и модели геометрии вкуса;
+- `mixes/vector_store.py` — владелец таблиц `embedding_spaces`/`embedding_revisions`/`embeddings`/`embedding_failures`, запись в pending-ревизию, идемпотентный upsert, атомарная публикация `snapshot_digest`/активной ревизии, exact SQL similarity (v1/v2), text→vector обёртка, деградация без pgvector;
 - `mixes/geometry.py` — центрированная геометрия v2, facets, PCA-проекция;
-- `mixes/embedding_jobs.py` — очередь `embedding_backfill` и переходный read-only `/v2/shadow`.
+- `mixes/embedding_jobs.py` — очередь `embedding_backfill`, стартовый триггер бэкфилла, permanent-ошибки ключей и переходный read-only `/v2/shadow`.
 
 ### 6.7. «Моя волна»
 
@@ -506,8 +506,8 @@ schedule_loop
 
 Принципы:
 
-- только чтение;
-- без сети и без изменений (геометрия вкуса читается из Postgres; при недоступном pgvector — `pgvector_unavailable`);
+- только чтение (никаких INSERT/UPDATE/enqueue при GET; `taste_select.prepare`/`maps.project` вызываются с `read_only=True`);
+- без сети и без изменений (геометрия вкуса читается из Postgres; при недоступном pgvector — `pgvector_unavailable`, при отсутствии опубликованной ревизии — `stale_space`);
 - `Cache-Control: no-store`;
 - те же расчёты вкуса, что и в продакшене;
 - исключение тестовых пользователей через `analytics.exclude_users`.
@@ -551,8 +551,10 @@ schedule_loop
 - Модель загружается **по требованию** и выгружается после `idle_unload_s`.
 - GPU общая: если свободно меньше `min_free_gpu_mb`, выбрасывается `GpuBusy`, воркер повторяет позже.
 - Embedder stateless: `POST /v2/compute` принимает пачку `[{key, url|path}]` и возвращает `model`, `dim`, `results {key: {vector, seconds}}` и `rejected [{key, error}]`; `POST /text` — текст → вектор; очереди и постоянного хранилища нет.
-- Векторы хранятся в Postgres (pgvector) под владением домена рекомендаций; `embedding_spaces`/`embeddings`, пространство `(model, geometry_version)`.
-- `space_id` защищает от смешивания координат разных пространств; `snapshot_digest` публикуется атомарно.
+- Векторы хранятся в Postgres (pgvector) под владением домена рекомендаций; `embedding_spaces`/`embedding_revisions`/`embeddings`/`embedding_failures`, пространство `(model, geometry_version)`.
+- Запись идёт в pending-ревизию, активная ревизия и `snapshot_digest` переключаются атомарно одной транзакцией; потребители читают только опубликованную активную ревизию.
+- `space_id` + `snapshot_digest` защищают от смешивания координат разных пространств/снимков; устаревший профиль/ревизия получает 409 `stale_space` (`EmbedderSpaceExpired`).
+- Permanent-ошибки бэкфилла по ключу пишутся в `embedding_failures` и не блокируют остальные ключи; при старте Hub с embedder и pgvector ставится `embedding_backfill` библиотеки.
 - v2-геометрия (facets, центрирование, PCA) и SQL-похожесть живут в Hub (`mixes/geometry.py`, `mixes/vector_store.py`); при недоступном `vector` звук деградирует до `sim: null`, карта — `pgvector_unavailable`.
 - Тесты используют `FakeModel`; реальная модель — отдельный маркер `gpu`.
 

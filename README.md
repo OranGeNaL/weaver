@@ -480,11 +480,21 @@ curl http://localhost:8080/healthz
 
 Нейросеть MuQ-MuLan-large (`embedder/`, контейнер `homemusic_embedder`) превращает фрагмент песни (30 с из середины
 файла библиотеки или превью Deezer) и текст в векторы одного пространства. Сами векторы теперь хранит Hub в Postgres
-(pgvector: таблицы `embedding_spaces` и `embeddings`, пространство `(model, geometry_version)`, атомарная публикация
-`snapshot_digest`); embedder остаётся stateless-вычислителем «аудио/URL → вектор». Очередь наполнения и пересчёта —
-фоновая задача Hub `embedding_backfill` (`hub/app/mixes/embedding_jobs.py`); похожесть считается точным SQL-сканом
-по явному списку ключей (`hub/app/mixes/vector_store.py`), без ANN-индекса. Старые векторы не переносятся — они
-пересчитываются бэкфиллом. API — [hub/API.md](hub/API.md).
+(pgvector: `embedding_spaces`, `embedding_revisions`, `embeddings`, `embedding_failures`; пространство
+`(model, geometry_version)`, запись в pending-ревизию и атомарная публикация `snapshot_digest`/активной ревизии одной
+транзакцией, потребители видят только опубликованные данные); embedder остаётся stateless-вычислителем
+«аудио/URL → вектор». Очередь наполнения и пересчёта — фоновая задача Hub `embedding_backfill`
+(`hub/app/mixes/embedding_jobs.py`); при старте Hub с настроенным `EMBEDDER_URL` и доступным pgvector ставится
+фоновый бэкфилл библиотеки (`startup_backfill`), а постоянные ошибки ключа помечаются в `embedding_failures` и не
+блокируют остальные. Похожесть считается точным SQL-сканом по явному списку ключей
+(`hub/app/mixes/vector_store.py`), без ANN-индекса; text→vector идёт через `POST /text` embedder и
+`vector_store.text_nearest`. Старые векторы не переносятся — они пересчитываются бэкфиллом. API — [hub/API.md](hub/API.md).
+
+**Миграции и откат:** `cd hub && alembic upgrade head`. Merge-голова `m4a7d2e9c1b3` объединяет две ветки, поэтому
+`alembic downgrade -1` неоднозначен (Ambiguous walk); полный откат обеих веток к общей базе —
+`alembic downgrade k1a8f4e6c0b5`, затем снова `alembic upgrade head`. Downgrade удаляет только таблицы
+`embedding_*`; расширение `vector` удаляется, только если его установила эта миграция (маркер в комментарии
+расширения), внешнее расширение остаётся.
 
 - **Запуск:** `docker compose up -d embedder`, затем `docker image prune -f` (прежний образ — ~7 ГБ — иначе остаётся
   без имени). Порт наружу не открыт: Хаб ходит в `http://embedder:8090`

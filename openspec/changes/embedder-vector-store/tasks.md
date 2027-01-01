@@ -34,3 +34,9 @@
 - [x] 5.2 Проверить миграцию `upgrade`/`downgrade` и бэкфилл на тестовом наборе.
 - [x] 5.3 Обновить README/ARCHITECTURE в части хранения векторов.
 - [x] 5.4 Проверить обратную совместимость v1-endpoint'ов и откат на in-process-хранилище; зафиксировать в design.
+- [x] 5.5 (Блокер 1) Pending-ревизии `embedding_revisions` + copy-on-write, атомарная публикация `snapshot_digest` одной транзакцией, чтение потребителями только активной ревизии, 409 `stale_space` для устаревшего профиля/ревизии; тесты частичного сбоя, атомарного переключения и параллельной публикации.
+- [x] 5.6 (Блокер 2) Permanent-ошибки ключа в `embedding_failures`: плохой ключ не блокирует остальные, не крутит бесконечный retry, остальное публикуется/ставится continuation; транзиентные ошибки по-прежнему ретраятся; тесты.
+- [x] 5.7 (Блокер 3) Read-only путь admin GET (`taste_select.prepare(..., read_only=True)`, `maps.project(..., read_only=True)`), без INSERT/UPDATE/enqueue при GET; `settings_of(create=False)` для GET рекомендаций; тесты со spy запросов.
+- [x] 5.8 (Блокер 4) Документирована команда отката `alembic downgrade k1a8f4e6c0b5` (merge-голова `alembic downgrade -1` даёт Ambiguous walk), условное удаление `vector` только созданного миграцией расширения; тест миграционного roundtrip.
+- [x] 5.9 (Доп.) Прод-триггер `embedding_jobs.startup_backfill()` в lifespan Hub и Hub-обёртка `vector_store.text_nearest` (`EmbedderClient.text_vector`, `POST /text`); тесты и описание в design/API.
+- [x] 5.10 (Доп.) Защита `similarity_v2`/`vectors_v2` от NaN у вектора около среднего (missing/0 вместо `ValidationError`), восстановлены тесты геометрии/клиента/инсайтов и покрытие `health()`, смены model/dim между батчами, пустых/дублирующихся ключей.

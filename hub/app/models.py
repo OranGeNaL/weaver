@@ -903,7 +903,7 @@ class Vector(UserDefinedType):
 
 
 class EmbeddingSpace(Base):
-    """A versioned sound-vector space: immutable identity (model, geometry_version), one active snapshot."""
+    """A versioned sound-vector space: immutable identity (model, geometry_version), one active revision."""
 
     __tablename__ = "embedding_spaces"
     __table_args__ = (UniqueConstraint("model", "geometry_version", name="uq_embedding_spaces_model_geometry"),)
@@ -911,23 +911,69 @@ class EmbeddingSpace(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     model: Mapped[str] = mapped_column(String(256))
     geometry_version: Mapped[int] = mapped_column(Integer)
+    active_revision_id: Mapped[str | None] = mapped_column(String(64))
     snapshot_digest: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class EmbeddingRevision(Base):
+    """A pending or published snapshot of a space; only the active revision is visible to consumers."""
+
+    __tablename__ = "embedding_revisions"
+    __table_args__ = (
+        Index(
+            "uq_embedding_revisions_active",
+            "space_id",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        Index(
+            "uq_embedding_revisions_pending",
+            "space_id",
+            unique=True,
+            postgresql_where=text("state = 'pending'"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    space_id: Mapped[str] = mapped_column(
+        ForeignKey("embedding_spaces.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    snapshot_digest: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Embedding(Base):
-    """One sound vector of a space: the embedder key (`lib:<uid>` or `dz:...`) -> vector."""
+    """One sound vector of a space revision: the embedder key (`lib:<uid>` or `dz:...`) -> vector."""
 
     __tablename__ = "embeddings"
-    __table_args__ = (PrimaryKeyConstraint("space_id", "key", name="uq_embeddings_space_key"),)
+    __table_args__ = (PrimaryKeyConstraint("revision_id", "key", name="uq_embeddings_revision_key"),)
 
-    space_id: Mapped[str] = mapped_column(ForeignKey("embedding_spaces.id", ondelete="CASCADE"), primary_key=True)
+    revision_id: Mapped[str] = mapped_column(ForeignKey("embedding_revisions.id", ondelete="CASCADE"), primary_key=True)
     key: Mapped[str] = mapped_column(String(300), primary_key=True)
     track_uid: Mapped[str | None] = mapped_column(String(36))
     blob_sha256: Mapped[str | None] = mapped_column(String(64))
     model: Mapped[str] = mapped_column(String(256))
     vector: Mapped[list[float]] = mapped_column(Vector())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class EmbeddingFailure(Base):
+    """Permanent per-key backfill failure of a space; skipped while the model and blob content are unchanged."""
+
+    __tablename__ = "embedding_failures"
+    __table_args__ = (PrimaryKeyConstraint("space_id", "key", name="uq_embedding_failures_space_key"),)
+
+    space_id: Mapped[str] = mapped_column(ForeignKey("embedding_spaces.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    model: Mapped[str] = mapped_column(String(256))
+    blob_sha256: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

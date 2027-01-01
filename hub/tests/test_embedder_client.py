@@ -110,3 +110,126 @@ async def test_compute_connect_error_is_embedder_down(settings):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         with pytest.raises(embedder.EmbedderDown):
             await embedder.EmbedderClient(http).compute([{"key": "a", "path": "a.mp3"}])
+
+
+async def test_compute_empty_requests_do_not_call_service(settings):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        raise AssertionError("no request expected")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        result = await embedder.EmbedderClient(http).compute([])
+    assert result.model == "" and result.dim == 0 and result.results == {} and result.rejected == []
+    assert seen == []
+
+
+async def test_compute_deduplicates_keys_and_rejects_empty_key(settings):
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        keys = [item["key"] for item in body["items"]]
+        return httpx.Response(
+            200,
+            json={
+                "model": "fake",
+                "dim": 2,
+                "results": {key: {"vector": [1.0, 0.0], "seconds": 0.1} for key in keys},
+                "rejected": [],
+            },
+        )
+
+    items = [
+        {"key": "dz:1", "url": "https://cdn.test/first.mp3"},
+        {"key": "dz:1", "url": "https://cdn.test/duplicate.mp3"},
+        {"key": "lib:x", "path": "x.mp3"},
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        result = await embedder.EmbedderClient(http).compute(items)
+    assert seen == [{"items": [items[0], items[2]]}]
+    assert list(result.results) == ["dz:1", "lib:x"]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="key"):
+            await embedder.EmbedderClient(http).compute([{"key": "", "url": "https://cdn.test/a.mp3"}])
+
+
+async def test_compute_rejects_model_or_dim_change_between_batches(settings, monkeypatch):
+    monkeypatch.setattr(embedder, "MAX_ITEMS", 1)
+    bodies = iter(
+        [
+            {"model": "fake", "dim": 2, "results": {"a": {"vector": [1.0, 0.0], "seconds": 0.1}}, "rejected": []},
+            {"model": "fake", "dim": 3, "results": {"b": {"vector": [1.0, 0.0, 0.0], "seconds": 0.1}}, "rejected": []},
+        ]
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=next(bodies))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="changed model or dim"):
+            await embedder.EmbedderClient(http).compute(
+                [{"key": "a", "url": "https://cdn.test/a.mp3"}, {"key": "b", "url": "https://cdn.test/b.mp3"}]
+            )
+
+    bodies = iter(
+        [
+            {"model": "one", "dim": 2, "results": {"a": {"vector": [1.0, 0.0], "seconds": 0.1}}, "rejected": []},
+            {"model": "two", "dim": 2, "results": {"b": {"vector": [1.0, 0.0], "seconds": 0.1}}, "rejected": []},
+        ]
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="changed model or dim"):
+            await embedder.EmbedderClient(http).compute(
+                [{"key": "a", "url": "https://cdn.test/a.mp3"}, {"key": "b", "url": "https://cdn.test/b.mp3"}]
+            )
+
+
+async def test_health_returns_state_and_maps_failures_to_embedder_down(settings):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={"status": "ok", "model": "fake", "state": "ready", "dim": 2})
+        )
+    ) as http:
+        got = await embedder.EmbedderClient(http).health()
+    assert got["status"] == "ok" and got["model"] == "fake" and got["state"] == "ready"
+
+    def broken(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(broken)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="/healthz"):
+            await embedder.EmbedderClient(http).health()
+
+
+async def test_text_vector_posts_text_and_validates_response(settings):
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/text"
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"model": "fake", "dim": 2, "vector": [0.6, 0.8]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        got = await embedder.EmbedderClient(http).text_vector("calm piano")
+    assert seen == [{"text": "calm piano"}]
+    assert got.model == "fake" and got.dim == 2 and got.vector == [0.6, 0.8]
+
+    bad = httpx.Response(200, json={"model": "fake", "dim": 2, "vector": [1.0]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: bad)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="/text"):
+            await embedder.EmbedderClient(http).text_vector("calm piano")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: httpx.Response(503))) as http:
+        with pytest.raises(embedder.EmbedderDown, match="/text"):
+            await embedder.EmbedderClient(http).text_vector("calm piano")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        with pytest.raises(embedder.EmbedderDown, match="пустой текст"):
+            await embedder.EmbedderClient(http).text_vector("   ")
+
+
+def test_stale_space_exception_carries_409_contract():
+    exc = embedder.EmbedderSpaceExpired("stale", space_id="sid", model="m")
+    assert exc.status_code == 409 and exc.code == "stale_space"
+    assert exc.detail == {"code": "stale_space", "space_id": "sid", "model": "m"}

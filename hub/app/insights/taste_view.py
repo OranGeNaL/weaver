@@ -45,8 +45,9 @@ async def admin_profile(
 
 
 async def facets(p: Profile) -> tuple[list[dict] | None, Any]:
-    """The facets of a v2 profile from the Hub vector store (`/v2/profile` semantics: no model load). Returns
-    (facets or None, state: "off", "down", "timeout", "stale_space", "pgvector_unavailable" or {space_id, model})."""
+    """The facets of a v2 profile from the Hub vector store (`/v2/profile` semantics: no model load, no writes).
+    Returns (facets or None, state: "off", "down", "timeout", "stale_space", "pgvector_unavailable" or
+    {space_id, model})."""
     if not isinstance(p, V2Profile):
         return None, "v1"
     if not embedder.configured():
@@ -54,7 +55,7 @@ async def facets(p: Profile) -> tuple[list[dict] | None, Any]:
     from app.mixes.taste_select import facet_names, prepare
 
     try:
-        await asyncio.wait_for(prepare(p), FACETS_TIMEOUT_S)
+        await asyncio.wait_for(prepare(p, read_only=True), FACETS_TIMEOUT_S)
     except TimeoutError:
         p.geometry = None
         return None, "timeout"
