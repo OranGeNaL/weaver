@@ -4,9 +4,11 @@ sources:
   # Order of providers for downloads and listening. "ru" is used when artist/title contains Cyrillic, the user asked
   # for ru, or the release is a CIS one. Official YouTube Music copies of Russian tracks are often edited since the
   # 2026 law, so for them YouTube comes last: SoundCloud and re-uploads by small channels go first.
-  ru: [hitmoz, hitmos_fm, soundcloud, yt_reupload, ytdlp]
+  # Bilibili is download-only and stays at the end: streaming sources keep their relative order; it is tried
+  # only as fallback. Bilibili hosts unofficial user re-uploads: enable only if you accept the ToS/legal risk.
+  ru: [hitmoz, hitmos_fm, soundcloud, yt_reupload, ytdlp, bilibili]
   # hitmoz first: a YouTube file opens only after the ad before the video (seconds of waiting)
-  default: [hitmoz, ytdlp]
+  default: [hitmoz, ytdlp, bilibili]
   # A source's files uploaded on or after the date aren't taken by downloads and listening (the Files tab shows them).
   uploaded_before: {soundcloud: 2026-05-01}
   # Full-file fallback after regular sources fail (e.g. YouTube asks to sign in). Downloads and playback;
@@ -28,7 +30,8 @@ hitmos_fm:
   rate_per_sec: 1.0
 
 # Soulseek (slskd): on only with its account in .env (SLSKD_*). Library downloads try it first and take only files
-# better than the regular sources give; listening never uses it (a peer's queue takes seconds to minutes).
+# better than the regular sources give. Listening uses it only as a download-only fallback after streaming sources:
+# the file is downloaded to the Hub's local cache with bounded time budgets (a peer's queue may take a while).
 soulseek:
   format: flac  # flac (lossless only), any (FLAC or MP3), mp3
   min_mp3_bitrate_kbps: 320  # with format any/mp3
@@ -38,6 +41,26 @@ soulseek:
   search_timeout_s: 4  # per search variant (up to 4 variants for a track it lacks)
   transfer_timeout_s: 90  # includes the peer's queue
   parallel_transfers: 3
+
+# Bilibili: free unofficial source (user re-uploads, not an official catalog). Download-only (`streams=false`):
+# search goes through api.bilibili.com with the egress allowlist, and yt-dlp downloads audio to the local cache
+# for listening / to staging for downloads. WARNING: Bilibili re-uploads may violate copyright/ToS; legal risk is
+# yours, enable only if acceptable. `enabled: false` removes the provider completely.
+bilibili:
+  enabled: true
+  # allowlist for the search API/page hosts; yt-dlp is always given only https://www.bilibili.com/video/{BV}
+  domains: [api.bilibili.com, www.bilibili.com]
+  rate_per_sec: 1.0
+  search_timeout_s: 8.0
+  download_timeout_s: 120.0
+  cache_ttl_s: 600
+  max_search_results: 20
+  max_response_bytes: 2097152
+  # short clips/teasers (< min) and mixtapes (> max) are dropped; the full ~208 s re-upload passes
+  min_duration_s: 60
+  max_duration_s: 900
+  audio_format: m4a  # m4a (AAC, remux without re-encoding when the source is AAC) or mp3
+  max_file_mb: 200
 
 ytdlp:
   # bestaudio without re-encoding (opus/m4a) is playable by the PWA and the app
