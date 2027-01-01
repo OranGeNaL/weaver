@@ -308,20 +308,48 @@ async def snapshot(session: AsyncSession, user_id: int, now: datetime | None = N
     return fold(events, subjects, now)
 
 
+def _subject_keys(subject: FavoriteSubject) -> set[str]:
+    keys = set(subject.aliases or [])
+    if subject.ref:
+        keys.add(f"ref:{subject.ref}")
+    if subject.uid:
+        keys.add(f"uid:{subject.uid}")
+    return keys
+
+
+def _same_ref(row_ref: str | None, target_ref: str | None, uid: str | None) -> bool:
+    """Equivalent ref representations of one target: its canonical ref and `lib:<uid>`/bare `<uid>` match."""
+    if not row_ref or not target_ref or row_ref == target_ref:
+        return True
+    if uid and target_ref in {f"lib:{uid}", uid}:
+        return True
+    if uid and row_ref in {f"lib:{uid}", uid}:
+        return True
+    return False
+
+
 async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: Iterable[str] = ()) -> FavoriteSubject:
     """Finds or creates the exact subject; never merges/deletes other subjects or stores user target_data.
 
     A user-supplied ref/uid pair is validated before reaching here; an existing subject's authoritative
-    ref/uid and aliases are never overwritten by a conflicting client target.
+    ref/uid and aliases are never overwritten by a conflicting client target. Equivalent self-refs
+    (`lib:<uid>`/bare uid with the same uid) are accepted without replacing the canonical ref.
     """
     typ = target.target_type
     keys = aliases(target) | set(extra_aliases)
     subjects = list((await s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == typ))).scalars())
-    matches = [x for x in subjects if keys.intersection(x.aliases or [])]
+    matches = [x for x in subjects if keys.intersection(_subject_keys(x))]
     if matches:
-        matches.sort(key=lambda x: (x.ref not in {target.ref} and x.uid not in {target.uid}, x.id or 0))
+        matches.sort(
+            key=lambda x: (
+                x.ref not in {target.ref} and not _same_ref(x.ref, target.ref, target.uid or x.uid),
+                x.uid not in {target.uid},
+                x.id or 0,
+            )
+        )
         row = matches[0]
-        if target.ref and row.ref and row.ref != target.ref:
+        eq_uid = target.uid or row.uid
+        if target.ref and row.ref and not _same_ref(row.ref, target.ref, eq_uid):
             raise ValueError("Несогласованные ref и uid")
         if target.uid and row.uid and row.uid != target.uid:
             raise ValueError("Несогласованные ref и uid")
@@ -334,8 +362,19 @@ async def remember(s: AsyncSession, target: FavoriteTarget, *, extra_aliases: It
         row.ref = target.ref
     if target.uid and not row.uid:
         row.uid = target.uid
-    # only add alias keys of this same validated target; never merge another subject's aliases
+    # only add alias keys of this same validated target; never merge another subject's aliases.
+    # A synthetic `lib:<uid>`/bare uid does not overwrite or pollute a subject's existing canonical ref aliases.
     new_aliases = {k for k in keys if k.startswith(("ref:", "uid:"))}
+    canonical_ref = row.ref
+    if (
+        row.id is not None
+        and target.ref
+        and canonical_ref
+        and target.ref != canonical_ref
+        and target.uid
+        and target.ref in {f"lib:{target.uid}", target.uid}
+    ):
+        new_aliases.discard(f"ref:{target.ref}")
     row.aliases = sorted(set(row.aliases or []) | new_aliases)
     row.enriched_at = utcnow()
     await s.flush()
@@ -403,6 +442,7 @@ async def command(
     ts: datetime | None = None,
     client: str = "pwa",
     context: str | None = None,
+    trusted: bool = False,
 ) -> list[PlayEvent]:
     """Journal the user's decisions; the Hub is their only owner, so no external service is called.
 
@@ -420,7 +460,7 @@ async def command(
             id(t): operation if len(targets) == 1 else decision_id(operation, typ, min(aliases(t))) for t in group
         }
         for t in group:
-            t.ref, t.uid = await Ids(s).complete(t.ref, t.uid, target_type=typ)
+            t.ref, t.uid = await Ids(s).complete(t.ref, t.uid, target_type=typ, strict=not trusted)
         for target in group:
             subject = await remember(s, target)
             if not target.uid and subject.uid:

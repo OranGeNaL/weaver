@@ -62,6 +62,11 @@ async def _favorites_snapshot(session: AsyncSession, user_id: int, now: datetime
 # --- ids -----------------------------------------------------------------------------------------------------
 
 
+def _self_ref(ref: str, uid: str) -> bool:
+    """`lib:<uid>` (or the bare uid) is the same target as `<uid>`, never a foreign alias."""
+    return bool(uid) and (ref == f"lib:{uid}" or ref == uid)
+
+
 async def _uid_of_ref(session: AsyncSession, ref: str) -> str | None:
     """The Hub track uid of a library track named by `lib:<uid>`, a bare uid or a catalog ref."""
     if ref.startswith("lib:") or ":" not in ref:
@@ -265,29 +270,11 @@ class Ids:
         if target_type != "track":
             return await self._complete_typed(ref, uid, target_type=target_type, strict=strict)
         if ref and uid:
-            if ref.startswith("lib:") and ref[4:] == uid:
+            if _self_ref(ref, uid):
                 return ref, uid
             if not strict:
                 return ref, uid
-            if ref not in self._uids:
-                self._uids[ref] = await _uid_of_ref(self.s, ref)
-            known_uid = self._uids[ref]
-            if known_uid is None or known_uid != uid:
-                from app.models import FavoriteSubject
-
-                verified = (
-                    await self.s.execute(
-                        select(FavoriteSubject.id)
-                        .where(
-                            FavoriteSubject.target_type == "track",
-                            FavoriteSubject.ref == ref,
-                            FavoriteSubject.uid == uid,
-                        )
-                        .limit(1)
-                    )
-                ).first()
-                if verified is None:
-                    raise ValueError("Несогласованные ref и uid")
+            await self._verify_track_pair(ref, uid)
             return ref, uid
         if ref and not uid:
             if ref not in self._uids:
@@ -299,6 +286,86 @@ class Ids:
             ref = self._refs[uid]
         return ref, uid
 
+    async def _subject_pair(self, target_type: str, ref: str, uid: str) -> bool:
+        """Whether a persisted verified subject confirms this exact/equivalent pair.
+
+        A subject confirms only when one row carries both the uid and the ref (or the ref is the
+        self-description `lib:<uid>`/bare uid of that same subject). A row naming a different uid for
+        the ref never confirms the pair.
+        """
+        from app.models import FavoriteSubject
+
+        subjects = list(
+            (await self.s.execute(select(FavoriteSubject).where(FavoriteSubject.target_type == target_type))).scalars()
+        )
+        for subject in subjects:
+            refs = {subject.ref} if subject.ref else set()
+            uids = {subject.uid} if subject.uid else set()
+            for alias in subject.aliases or []:
+                if isinstance(alias, str) and alias.startswith("ref:"):
+                    refs.add(alias[4:])
+                elif isinstance(alias, str) and alias.startswith("uid:"):
+                    uids.add(alias[4:])
+            if uid not in uids:
+                continue
+            if _self_ref(ref, uid) or ref in refs:
+                return True
+        return False
+
+    async def _verify_track_pair(self, ref: str, uid: str) -> None:
+        if ref not in self._uids:
+            self._uids[ref] = await _uid_of_ref(self.s, ref)
+        known_uid = self._uids[ref]
+        if known_uid is not None:
+            if known_uid == uid:
+                return
+            raise ValueError("Несогласованные ref и uid")
+        if uid not in self._refs:
+            self._refs[uid] = await _ref_of_uid(self.s, uid)
+        known_ref = self._refs[uid]
+        if known_ref is not None and known_ref != ref and not _self_ref(ref, uid):
+            if await self._subject_pair("track", ref, uid):
+                return
+            raise ValueError("Несогласованные ref и uid")
+        if await self._subject_pair("track", ref, uid):
+            return
+        if known_ref == ref or _self_ref(ref, uid):
+            return
+        raise ValueError("Несогласованные ref и uid")
+
+    async def _verify_album_pair(self, ref: str, uid: str) -> None:
+        from app.models import Album
+
+        album = (await self.s.execute(select(Album).where(Album.uid == uid).limit(1))).scalar_one_or_none()
+        if album is None:
+            raise ValueError("Несогласованные ref и uid")
+        if _self_ref(ref, uid):
+            return
+        if ref.startswith("dz:"):
+            try:
+                _, id_ = split_ref(ref)
+            except ValueError:
+                raise ValueError("Несогласованные ref и uid") from None
+            found = (
+                await self.s.execute(select(Album).where(Album.deezer_album_id == id_).limit(1))
+            ).scalar_one_or_none()
+            if found is not None and found.uid == album.uid:
+                return
+            raise ValueError("Несогласованные ref и uid")
+        if await self._subject_pair("album", ref, uid):
+            return
+        raise ValueError("Несогласованные ref и uid")
+
+    async def _verify_artist_pair(self, ref: str, uid: str) -> None:
+        from app.models import Artist
+
+        artist = (await self.s.execute(select(Artist.id).where(Artist.uid == uid).limit(1))).first()
+        if artist is None:
+            raise ValueError("Несогласованные ref и uid")
+        if _self_ref(ref, uid) or await self._subject_pair("artist", ref, uid):
+            return
+        raise ValueError("Несогласованные ref и uid")
+
     async def _complete_typed(
         self,
         ref: str | None,
@@ -308,67 +375,18 @@ class Ids:
         strict: bool = True,
     ) -> tuple[str | None, str | None]:
         """Validates/complete `ref`↔`uid` for album/artist targets (same rules as tracks)."""
-        from app.models import Album, Artist, FavoriteSubject
+        from app.models import Album
 
         if ref and uid:
-            if ref.startswith("lib:") and ref[4:] == uid:
+            if _self_ref(ref, uid):
                 return ref, uid
             if not strict:
                 return ref, uid
-            verified = (
-                await self.s.execute(
-                    select(FavoriteSubject.id)
-                    .where(
-                        FavoriteSubject.target_type == target_type,
-                        FavoriteSubject.ref == ref,
-                        FavoriteSubject.uid == uid,
-                    )
-                    .limit(1)
-                )
-            ).first()
-            if verified is not None:
-                return ref, uid
             if target_type == "album":
-                album = (await self.s.execute(select(Album).where(Album.uid == uid).limit(1))).scalar_one_or_none()
-                if album is not None and album.deezer_album_id:
-                    if ref == f"dz:{album.deezer_album_id}":
-                        return ref, uid
-                    if ref.startswith("dz:"):
-                        raise ValueError("Несогласованные ref и uid")
-                if ref.startswith("dz:"):
-                    try:
-                        _, id_ = split_ref(ref)
-                    except ValueError:
-                        raise ValueError("Несогласованные ref и uid") from None
-                    found = (
-                        await self.s.execute(select(Album.uid).where(Album.deezer_album_id == id_).limit(1))
-                    ).scalar_one_or_none()
-                    if found is not None:
-                        if found == uid:
-                            return ref, uid
-                        raise ValueError("Несогласованные ref и uid")
-                raise ValueError("Несогласованные ref и uid")
+                await self._verify_album_pair(ref, uid)
+                return ref, uid
             if target_type == "artist":
-                artist = (await self.s.execute(select(Artist.id).where(Artist.uid == uid).limit(1))).first()
-                if artist is None:
-                    raise ValueError("Несогласованные ref и uid")
-                conflict = (
-                    await self.s.execute(
-                        select(FavoriteSubject.id)
-                        .where(
-                            FavoriteSubject.target_type == "artist",
-                            FavoriteSubject.uid.is_not(None),
-                            FavoriteSubject.ref.is_not(None),
-                            or_(
-                                FavoriteSubject.ref == ref,
-                                FavoriteSubject.uid == uid,
-                            ),
-                        )
-                        .limit(1)
-                    )
-                ).first()
-                if conflict is not None:
-                    raise ValueError("Несогласованные ref и uid")
+                await self._verify_artist_pair(ref, uid)
                 return ref, uid
             raise ValueError("Несогласованные ref и uid")
         if ref and not uid and target_type == "album":

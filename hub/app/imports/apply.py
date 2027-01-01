@@ -445,6 +445,7 @@ async def star_albums_artists(s: AsyncSession, imp: Import) -> None:
                 operation=f"import:{imp.id}:album:{album.uid}",
                 client="import",
                 context="import:albums",
+                trusted=True,
             )
             album_uids.append(album.uid)
         elif kind == "artists":
@@ -466,6 +467,7 @@ async def star_albums_artists(s: AsyncSession, imp: Import) -> None:
                 operation=f"import:{imp.id}:artist:{artist.uid}",
                 client="import",
                 context="import:artists",
+                trusted=True,
             )
             artist_uids.append(artist.uid)
     if album_uids or artist_uids:
