@@ -9,10 +9,11 @@ import { Icon } from '../components/Icon';
 import { Button, ErrorState, IconButton, Loading, Spinner, cx } from '../components/ui';
 import { tracksWord } from '../lib/format';
 import { navigate, parseHash } from '../lib/router';
-import { attempt, toast } from '../lib/ui';
+import { toast } from '../lib/ui';
 
 const MAX_IMAGES = 15;
 const MAX_MESSAGE_CHARS = 5000;
+const MAX_HISTORY_MESSAGES = 50;
 
 const imageLimitWarning = () => toast(`В одном сообщении не больше ${MAX_IMAGES} фотографий. Лишние файлы не добавлены.`, 'error');
 
@@ -173,13 +174,37 @@ export function startChatWith(text: string, images: File[] = []) {
 
 const fmtCost = (c?: number) => (c ? `$${c < 0.01 ? c.toFixed(4) : c.toFixed(3)}` : '');
 
+function actionPlaylistIds(a: ChatAction): string[] {
+  const fromArgs = a.args?.playlist_ids;
+  if (Array.isArray(fromArgs)) return fromArgs.map(String).filter(Boolean);
+  const oneInArgs = a.args?.playlist_id;
+  if (typeof oneInArgs === 'string' && oneInArgs) return [oneInArgs];
+  if (Array.isArray(a.playlist_ids)) return a.playlist_ids.map(String).filter(Boolean);
+  if (typeof a.playlist_id === 'string' && a.playlist_id) return [a.playlist_id];
+  return [];
+}
+
+/** Older proposals stored one `delete_playlist` action per playlist with a bare `playlist_id`; the Hub's confirm
+ * only executes `playlist_ids`. The UI finishes those legacy deletions through the playlists endpoint. */
+function legacyPlaylistIds(actions: ChatAction[]): string[] {
+  return actions.flatMap((a) => {
+    if (a.type !== 'delete_playlist') return [];
+    const argsIds = a.args?.playlist_ids;
+    if (Array.isArray(argsIds) || Array.isArray(a.playlist_ids)) return [];
+    return actionPlaylistIds(a);
+  });
+}
+
 function describe(a: ChatAction): string {
   if (a.summary) return a.summary;
   switch (a.type) {
-    case 'delete_playlist':
-      return `Удалить плейлист «${a.name || a.playlist_id}»`;
+    case 'delete_playlist': {
+      const ids = actionPlaylistIds(a);
+      const label = a.name || (ids.length ? ids.join(', ') : a.playlist_id);
+      return `Удалить плейлист «${label}»`;
+    }
     case 'delete_library_tracks': {
-      const titles = a.titles || [];
+      const titles = (a.titles || a.args?.titles as string[] | undefined) || [];
       const more = titles.length > 5 ? ` и ещё ${titles.length - 5}` : '';
       return `Удалить из библиотеки ${tracksWord(titles.length)}: ${titles.slice(0, 5).join('; ')}${more}`;
     }
@@ -189,9 +214,22 @@ function describe(a: ChatAction): string {
 }
 
 /** The model sees what it did on earlier turns: the Hub's list goes after its words. */
-const historyContent = (e: Entry) => (e.done?.length ? `${e.content}
+const historyContent = (e: Pick<Entry, 'content' | 'done'>) => (e.done?.length ? `${e.content}
 
 [Сделано: ${e.done.join('; ')}]` : e.content);
+
+/** The backend accepts at most 50 messages of at most 5000 characters: a long chat sends its latest turns. */
+export function buildChatHistory(
+  entries: ReadonlyArray<Pick<Entry, 'role' | 'content' | 'error' | 'done'>>,
+  next: Pick<Entry, 'role' | 'content'>,
+  maxMessages = MAX_HISTORY_MESSAGES,
+): ChatMessage[] {
+  const all = [...entries.filter((e) => !e.error), next].map((e) => ({ role: e.role, content: historyContent(e) }));
+  return all.slice(-maxMessages).map((m) => ({
+    role: m.role,
+    content: m.content.length > MAX_MESSAGE_CHARS ? m.content.slice(0, MAX_MESSAGE_CHARS) : m.content,
+  }));
+}
 
 const shotsWord = (n: number) => (n === 1 ? 'Скриншот' : `Скриншоты: ${n}`);
 
@@ -200,7 +238,7 @@ async function send(content: string, attached: File[]) {
   const imageUrls = attached.map((f) => URL.createObjectURL(f));
   lastCreatedUrls.push(...imageUrls);
   const user: Entry = { id: ++seq, role: 'user', content, images: imageUrls };
-  const history: ChatMessage[] = [...state.entries.filter((e) => !e.error), user].map((e) => ({ role: e.role, content: historyContent(e) }));
+  const history = buildChatHistory(state.entries, user);
   update((s) => ({ entries: [...s.entries, user], sending: true }));
   try {
     const r = await api.chat(history, state.id, attached);
@@ -289,8 +327,18 @@ export function AssistantChat({ chatId }: { chatId: number | null }) {
   const confirm = async (e: Entry) => {
     if (!e.proposal) return;
     setProposal(e.id, 'busy');
-    const r = await attempt(() => api.chatConfirm(e.proposal!.taskId, e.proposal!.token, id), 'Готово');
-    setProposal(e.id, r ? 'confirmed' : 'pending');
+    try {
+      const r = await api.chatConfirm(e.proposal.taskId, e.proposal.token, id);
+      const deleted = new Set(r.playlists_deleted ?? []);
+      for (const playlistId of legacyPlaylistIds(e.proposal.actions)) {
+        if (!deleted.has(playlistId)) await api.deletePlaylist(playlistId);
+      }
+      toast('Готово', 'success');
+      setProposal(e.id, 'confirmed');
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+      setProposal(e.id, 'pending');
+    }
   };
 
   const dismiss = (e: Entry) => {
