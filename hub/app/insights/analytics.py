@@ -193,7 +193,9 @@ async def listening(
         days[d] = {"date": d.isoformat(), "heard": 0, "listened_ms": 0, "by_source": Counter()}
         d += timedelta(days=1)
     for a in heard:
-        x = days.get(local(a.heard_at, timezone).date())  # type: ignore[arg-type]
+        if a.heard_at is None:
+            continue
+        x = days.get(local(a.heard_at, timezone).date())
         if x is not None:
             x["heard"] += 1
             x["by_source"][source(a)] += 1
@@ -234,8 +236,8 @@ async def listening(
 
     heatmap = [[0] * 24 for _ in range(7)]
     for a in h.attempts:
-        if inside(a.counted_at):
-            t = local(a.counted_at, timezone)  # type: ignore[arg-type]
+        if a.counted_at is not None and inside(a.counted_at):
+            t = local(a.counted_at, timezone)
             heatmap[t.weekday()][t.hour] += 1
 
     clients: dict[str, dict[str, Any]] = {}
@@ -311,7 +313,9 @@ async def _mix_block(s: AsyncSession, h: History, user: User, period_launches: l
     matched: list[tuple[str, Attempt]] = []
     liked: Counter = Counter()
     for x in ml:
-        info = h.mixes.get(x.mix_id)  # type: ignore[arg-type]
+        if x.mix_id is None:
+            continue
+        info = h.mixes.get(x.mix_id)
         if info is None:
             continue
         for a in x.attempts:

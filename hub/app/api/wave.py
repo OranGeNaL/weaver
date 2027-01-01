@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.schemas import PlayEventsOut, WaveNextIn, WaveOut, WaveStartIn, WaveTrackOut
+from app.api.schemas import PlayEventsOut, WaveNextIn, WaveOut, WaveStartIn, WaveTrackOut, mix_mode
 from app.auth import current_user
 from app.db import get_session
 from app.library.owned import annotate_tracks
@@ -41,7 +41,7 @@ async def wave_out(s: AsyncSession, b: wave.Batch, user_id: int) -> WaveOut:
     return WaveOut(
         session_id=b.session_id,
         title=b.title,
-        mode=b.mode,  # type: ignore[arg-type]
+        mode=mix_mode(b.mode),
         seed=b.seed,
         tracks=tracks,
         pending=b.pending,

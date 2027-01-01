@@ -12,7 +12,7 @@
 - `CatalogAlbum` используется широко: каталоги (`deezer.py`, `hitmoz_catalog.py`), `ArtistPage`, тесты.
   Любая параметризация задевает все эти места.
 - Гейт типов: `hub/pyrightconfig.json` — `include: ["app", "tests"]`, `typeCheckingMode: standard`,
-  исключены только `__pycache__` и `app/static`. Подавлений в `app/**` ровно одно.
+  исключены только `__pycache__` и `app/static`. Подавлений (включая `# type: ignore`) в `app/**` не остаётся.
 
 ## Goals / Non-Goals
 
@@ -32,8 +32,8 @@
 
 ### 1. Параметризовать доменную модель: `CatalogAlbum[TTrack]` (выбрано)
 
-`TypeVar("TTrack", bound=CatalogTrack)`, `class CatalogAlbum(BaseModel, Generic[TTrack])`,
-поле `tracks: list[TTrack] | None = None`. Специализации: `CatalogAlbum[CatalogTrack]` в каталогах и
+`class CatalogAlbum[TTrack: CatalogTrack](BaseModel)` (синтаксис PEP 695), поле
+`tracks: list[TTrack] | None = None`. Специализации: `CatalogAlbum[CatalogTrack]` в каталогах и
 `ArtistPage`, `AlbumOut(CatalogAlbum[TrackOut])` в API.
 
 Почему: устраняет причину ошибки (инвариантность `list` при сужении типа элемента), а не подавляет её;
@@ -61,9 +61,10 @@
 
 ### 4. Гейт «0 подавлений» проверяется тестом
 
-Добавить в `hub/tests` тест, который читает `app/**/*.py` и падает на `# pyright: ignore` и
-`# pyright: <rule>=false`; допустимое исключение — только явный allowlist с комментарием-обоснованием
-(на момент change'а список пуст). Без этого новый `ignore` вернётся молча.
+Добавить в `hub/tests` тест, который читает `app/**/*.py` и падает на `# type: ignore` (включая
+`# type: ignore[...]`) и `# pyright: ...` (`ignore`, `<rule>=false`, `<rule>=none`, в том числе в файловом
+комментарии); допустимое исключение — только явный allowlist с комментарием-обоснованием (на момент change'а
+список пуст). Без этого новый `ignore` любого вида вернётся молча.
 
 ## Risks / Trade-offs
 

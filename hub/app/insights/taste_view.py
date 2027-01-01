@@ -29,7 +29,7 @@ V1_NOTE = "локальный v1: для сравнения, без сети (р
 
 
 def model_of(model: str | None) -> Model:
-    return model or get_settings().cfg.mixes.taste_model  # type: ignore[return-value]
+    return "v2" if (model or get_settings().cfg.mixes.taste_model) == "v2" else "v1"
 
 
 async def admin_profile(

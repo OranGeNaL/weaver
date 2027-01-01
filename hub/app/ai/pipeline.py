@@ -101,7 +101,7 @@ async def recognize(task: AssistantTask) -> tuple[dict[str, Any], list[CatalogTr
         llm = LLMClient() if configured() else None
         if llm is None:
             # the fast path ("Artist - Title" lines) works without the model
-            intent, usage = await ex.parse_text_request(text, None)  # type: ignore[arg-type]
+            intent, usage = await ex.parse_text_request(text, None)
         else:
             intent, usage = await ex.parse_text_request(text, llm)
         tracks = await tracks_for_intent(intent)

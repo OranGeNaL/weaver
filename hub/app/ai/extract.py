@@ -13,12 +13,12 @@ import re
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from app.ai.llm import LLMClient, LLMUsage, image_part
+from app.ai.llm import LLMClient, LLMError, LLMUsage, image_part
 
 log = logging.getLogger(__name__)
 
@@ -28,9 +28,9 @@ MAX_PARALLEL_TILES = 3
 SourceApp = Literal["yandex_music", "vk", "spotify", "shazam", "apple_music", "telegram", "youtube", "other"]
 PageType = Literal["playlist", "album", "history", "now_playing", "search", "chart", "other"]
 IntentKind = Literal["tracks", "album", "latest_album", "discography", "artist_top", "unknown"]
-SOURCE_APPS: tuple[str, ...] = SourceApp.__args__  # type: ignore[attr-defined]
-PAGE_TYPES: tuple[str, ...] = PageType.__args__  # type: ignore[attr-defined]
-INTENT_KINDS: tuple[str, ...] = IntentKind.__args__  # type: ignore[attr-defined]
+SOURCE_APPS: tuple[str, ...] = get_args(SourceApp)
+PAGE_TYPES: tuple[str, ...] = get_args(PageType)
+INTENT_KINDS: tuple[str, ...] = get_args(IntentKind)
 RECORD_TYPES = ("album", "ep", "single", "compilation")
 _ELLIPSIS_RE = re.compile(r"(\.{3}|…)\s*$")
 
@@ -480,13 +480,15 @@ def parse_track_list(text: str) -> list[ExtractedItem] | None:
     return None
 
 
-async def parse_text_request(text: str, llm: LLMClient) -> tuple[TextIntent, LLMUsage]:
+async def parse_text_request(text: str, llm: LLMClient | None) -> tuple[TextIntent, LLMUsage]:
     """Understand a free-text request («скачай последний альбом X», a pasted track list, …)."""
     text = (text or "").strip()
     if not text:
         return TextIntent(kind="unknown"), LLMUsage()
     if rows := parse_track_list(text):
         return TextIntent(kind="tracks", tracks=rows), LLMUsage()
+    if llm is None:
+        raise LLMError("ИИ не настроен: задайте LLM_API_KEY (или локальный LLM_BASE_URL) в .env")
     args, usage = await llm.call_tool(
         system=load_prompt("parse_text"),
         user_content=f"User request:\n<<<\n{text}\n>>>",

@@ -521,7 +521,7 @@ async def try_candidates(
                 _loop.call_soon_threadsafe(lambda f=round(frac, 3): _loop.create_task(update_item(item_id, progress=f)))
 
         try:
-            path = await provider.fetch(cand, stage, on_progress=on_progress)  # type: ignore[call-arg]
+            path = await provider.fetch(cand, stage, on_progress=on_progress)
         except Exception as e:
             last_reason = f"{cand.provider}: {e}"
             log.warning("fetch failed %s: %r", cand.page_url, e, extra={"item_id": item_id})

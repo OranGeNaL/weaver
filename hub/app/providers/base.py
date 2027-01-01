@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -81,7 +82,7 @@ class Provider(Protocol):
         """Fetch extra details (e.g. hitmoz track page: h1 with Explicit, real bitrate). Returns a copy."""
         ...
 
-    async def fetch(self, c: Candidate, dest_dir: Path) -> Path:
+    async def fetch(self, c: Candidate, dest_dir: Path, on_progress: Callable[[float], None] | None = None) -> Path:
         """Download the audio file into dest_dir (streaming) and return its path."""
         ...
 

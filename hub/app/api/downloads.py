@@ -334,9 +334,11 @@ async def candidate_from_url(url: str, q: TrackQuery) -> Candidate:
         enriched = await provider.enrich(cand)
         if cand.provider == "hitmos_fm" and not enriched.download_url:
             # the song page carries the file link in its RSC payload
-            from app.providers.hitmos_fm import parse_rsc_tracks
+            from app.providers.hitmos_fm import HitmosFmProvider, parse_rsc_tracks
 
-            html, _ = await provider.fetch_page(f"/song/{cand.provider_id}")  # type: ignore[attr-defined]
+            if not isinstance(provider, HitmosFmProvider):
+                raise HTTPException(502, "Не удалось открыть ссылку: неверный провайдер")
+            html, _ = await provider.fetch_page(f"/song/{cand.provider_id}")
             obj = parse_rsc_tracks(html).get(cand.provider_id) or {}
             enriched = enriched.model_copy(
                 update={

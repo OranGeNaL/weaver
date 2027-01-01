@@ -53,7 +53,9 @@ def verify_password(password_hash: str | None, password: str) -> bool:
 
 
 def needs_rehash(password_hash: str | None) -> bool:
-    return bool(password_hash) and _hasher.check_needs_rehash(password_hash)  # type: ignore[arg-type]
+    if not password_hash:
+        return False
+    return _hasher.check_needs_rehash(password_hash)
 
 
 def check_password_policy(username: str, password: str) -> None:

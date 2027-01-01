@@ -969,6 +969,17 @@ class DislikeOut(BaseModel):
 MixMode = Literal["normal", "favorites", "discover"]
 
 
+def mix_mode(value: str) -> MixMode:
+    """A stored mix / wave mode as the API literal; the column has a CHECK for the same three values."""
+    if value == "normal":
+        return "normal"
+    if value == "favorites":
+        return "favorites"
+    if value == "discover":
+        return "discover"
+    raise ValueError(f"unknown mix mode: {value!r}")
+
+
 class SoulseekStatusOut(BaseModel):
     """GET /api/system/soulseek (admin): `disabled` — no Soulseek account in .env, the source is off."""
 

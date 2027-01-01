@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from typing import cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Integer, func, select
@@ -11,7 +10,6 @@ from sqlalchemy import cast as sa_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas import (
-    MixMode,
     MixOut,
     MixRebuildIn,
     MixSettingsIn,
@@ -20,6 +18,7 @@ from app.api.schemas import (
     MixTrackOut,
     TasteArtistsIn,
     TasteOnboardingOut,
+    mix_mode,
 )
 from app.auth import current_user
 from app.catalog.models import CatalogArtist, CatalogTrack, split_ref
@@ -73,7 +72,7 @@ async def mix_out(s: AsyncSession, mix: Mix, user_id: int) -> MixOut:
         id=mix.id,
         title=mix.title,
         description=mix.description,
-        mode=mix.mode,  # type: ignore[arg-type]
+        mode=mix_mode(mix.mode),
         mode_title=MODE_TITLES.get(mix.mode, mix.mode),
         created_at=mix.created_at,
         playlist_uid=mix.playlist_uid,
@@ -87,9 +86,9 @@ async def mix_out(s: AsyncSession, mix: Mix, user_id: int) -> MixOut:
 async def settings_out(s: AsyncSession, user_id: int) -> MixSettingsOut:
     st = await core.settings_of(s, user_id)
     return MixSettingsOut(
-        mode=cast(MixMode, st.mode),  # written only as normal/favorites/discover
+        mode=mix_mode(st.mode),
         mix_hour=st.mix_hour,
-        timezone=get_settings().timezone,  # type: ignore[arg-type]
+        timezone=get_settings().timezone,
         next_build_at=core.next_build_at(st.mix_hour),
         playlist_uid=st.playlist_uid,
         artists=list(st.artists_json or []),

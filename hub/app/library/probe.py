@@ -70,15 +70,19 @@ async def _run(*args: str, timeout: float) -> tuple[int, bytes, bytes]:  # noqa:
 
 
 def _int(v: object) -> int | None:
+    if not isinstance(v, (str, bytes, int, float)):
+        return None
     try:
-        return int(float(v))  # type: ignore[arg-type]
+        return int(float(v))
     except (TypeError, ValueError):
         return None
 
 
 def _float(v: object) -> float | None:
+    if not isinstance(v, (str, bytes, int, float)):
+        return None
     try:
-        f = float(v)  # type: ignore[arg-type]
+        f = float(v)
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) and f >= 0 else None  # drop NaN/inf/negatives

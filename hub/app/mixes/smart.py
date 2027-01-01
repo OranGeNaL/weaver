@@ -728,7 +728,10 @@ async def next_batch(user: User, sid: str, played: list[Any], at: str | None) ->
         handed = await _hand_out(rt, slots)
         pending = bool(rt.tasks) or len(handed) < len(slots)
         async with session_scope() as session:
-            title = (await session.get(SmartSession, sid)).title  # type: ignore[union-attr]
+            row = await session.get(SmartSession, sid)
+            if row is None:
+                raise SmartError(404, "Умное перемешивание закончилось: запустите его заново")
+            title = row.title
     return Plan(
         sid,
         rt.context,

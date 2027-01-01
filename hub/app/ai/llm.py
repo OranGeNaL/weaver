@@ -69,6 +69,8 @@ class LLMError(Exception):
 class _ModeUnsupported(Exception):
     """This structured-output mode does not work with the provider; try the next one."""
 
+    usage: LLMUsage | None = None
+
 
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
@@ -182,7 +184,7 @@ class LLMClient:
                     mode, system, user_content, tool_name, tool_description, parameters, max_tokens
                 )
             except _ModeUnsupported as e:
-                soft_usage = getattr(e, "usage", None)
+                soft_usage = e.usage
                 if soft_usage is not None:  # the model answered, just without usable JSON (may be a one-off)
                     usage = usage + soft_usage
                     only_rejections = False
@@ -287,7 +289,7 @@ class LLMClient:
 
 
 def _with_usage(e: _ModeUnsupported, usage: LLMUsage) -> _ModeUnsupported:
-    e.usage = usage  # type: ignore[attr-defined]
+    e.usage = usage
     return e
 
 

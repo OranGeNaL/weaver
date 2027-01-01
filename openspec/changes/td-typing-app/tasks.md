@@ -5,7 +5,7 @@
 
 ## 2. Параметризация доменной модели
 
-- [x] 2.1 `hub/app/catalog/models.py`: ввести `TTrack = TypeVar("TTrack", bound=CatalogTrack)`, `CatalogAlbum(BaseModel, Generic[TTrack])`, поле `tracks: list[TTrack] | None = None`; `ArtistPage.albums: list[CatalogAlbum[CatalogTrack]]`. Проверка: `uv run pyright` показывает оставшиеся места специализации списком.
+- [x] 2.1 `hub/app/catalog/models.py`: ввести `class CatalogAlbum[TTrack: CatalogTrack](BaseModel)` (PEP 695), поле `tracks: list[TTrack] | None = None`; `ArtistPage.albums: list[CatalogAlbum[CatalogTrack]]`. Проверка: `uv run pyright` показывает оставшиеся места специализации списком.
 - [x] 2.2 Обновить каталоги: `deezer.py` (`map_album`, `dedupe_and_sort`, `search_albums`, `run("album", ...)`), `hitmoz_catalog.py`, `ytmusic`-каталог (если использует) — специализировать `CatalogAlbum[CatalogTrack]`, сохранив `model_validate`. Проверка: `uv run pytest -q tests/test_deezer.py tests/test_hitmoz.py tests/test_catalog*.py`.
 - [x] 2.3 `hub/app/api/schemas.py`: `class AlbumOut(CatalogAlbum[TrackOut])`, удалить `# pyright: ignore[reportIncompatibleVariableOverride]`. Проверка: `uv run pyright` → 0 ошибок и 0 подавлений в `app/**`.
 
@@ -19,6 +19,8 @@
 
 - [x] 4.1 Тест `hub/tests/test_type_suppressions.py`: сканирует `hub/app/**/*.py`, падает на `# pyright: ignore` / `# pyright: <rule>=false`; allowlist пуст, запись в него требует комментария-обоснования. Проверка: тест зелёный на текущем дереве.
 - [x] 4.2 Убедиться, что тест действительно ловит регресс: временно добавить `# pyright: ignore` в произвольный файл `app/**`, увидеть падение, откатить. Проверка: падение подтверждено в отчёте.
+- [x] 4.3 Расширить `hub/tests/test_type_suppressions.py`: ловить `# type: ignore` (включая `# type: ignore[...]`) и `# pyright: ...` (`ignore`, `<rule>=false`, `<rule>=none`, в том числе в файловом комментарии); тесты детектора на все формы, allowlist пуст. Проверка: тест зелёный на текущем дереве.
+- [x] 4.4 Снять все 18 `# type: ignore` в `hub/app/**` (12 файлов), исправив реальные ошибки типов сужением типов и аннотациями, без новых подавлений и `cast(Any, ...)`. Проверка: `grep -rn "type: ignore" hub/app` пуст; `pyright` с `enableTypeIgnoreComments=false` по `app/**` — 0 ошибок, 0 предупреждений.
 
 ## 5. Проверка
 
