@@ -86,7 +86,7 @@ class Geometry:
             dim = min(sizes, key=lambda d: (-sizes[d], d)) if sizes else None
             good = [(k, v.astype(np.float64)) for k, v in rows if len(v) == dim and np.isfinite(v).all()]
             invalid = frozenset(k for k, _ in rows) - {k for k, _ in good}
-            digest = hashlib.sha256(b"homemusic-centered-v2\0" + model.encode())
+            digest = hashlib.sha256(b"weaver-centered-v2\0" + model.encode())
             # Content identity also survives restarts (the in-memory revision does not).
             for key, v in rows:
                 digest.update(len(key.encode()).to_bytes(4, "big"))

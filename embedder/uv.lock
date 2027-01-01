@@ -266,7 +266,7 @@ wheels = [
 ]
 
 [[package]]
-name = "homemusic-embedder"
+name = "weaver-embedder"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
