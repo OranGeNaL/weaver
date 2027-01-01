@@ -73,7 +73,7 @@ Hub SHALL разбирать текстовый запрос через LLM, е�
 
 ### Requirement: Извлечение треков из ссылок
 
-Hub SHALL извлекать треки из ссылок Yandex Music, YouTube/YouTube Music и Spotify без LLM. Данные ссылки MUST считаться точными; неподдерживаемая ссылка MUST завершать задачу ошибкой.
+Hub SHALL извлекать треки из ссылок Yandex Music, YouTube/YouTube Music и Spotify без LLM. Данные ссылки MUST считаться точными; неподдерживаемая ссылка MUST завершать задачу ошибкой. Для Spotify MUST использоваться общий публичный разбор embed-страницы без Spotify Web API, OAuth, Premium, стриминга и без использования или возврата `audioPreview`/аудиополей.
 
 #### Scenario: Ссылка Yandex Music
 - **WHEN** пользователь отправляет ссылку на плейлист, альбом или трек Yandex Music
@@ -86,6 +86,7 @@ Hub SHALL извлекать треки из ссылок Yandex Music, YouTube/
 #### Scenario: Ссылка Spotify
 - **WHEN** пользователь отправляет публичную ссылку Spotify
 - **THEN** Hub читает embed-страницу и извлекает доступные треки
+- **AND** использует тот же публичный парсер, что и поиск, без Spotify API/Premium и без `audioPreview`
 
 #### Scenario: Неподдерживаемая ссылка
 - **WHEN** ссылка не относится к поддерживаемым сервисам

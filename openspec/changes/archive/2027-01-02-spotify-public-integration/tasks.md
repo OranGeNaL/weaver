@@ -30,4 +30,31 @@
 - [x] 5.2 Запустить `ruff check`, `ruff format --check` и `pyright` в `hub`; устранить замечания.
 - [x] 5.3 Запустить `npm run typecheck` и `npm run build` в `web` (и релевантные web-тесты); убедиться, что обычный поиск/вкладки/Яндекс-импорт не сломаны.
 - [x] 5.4 Запустить `openspec validate spotify-public-integration --strict` и убедиться, что change валиден.
-- [ ] 5.5 Провести финальную валидацию советниками через skill `council-validate` по реализованному change и приложить меморандум с вердиктом; исправить блокеры или вынести их в решения владельца до отметки задач выполненными.
+- [x] 5.5 Провести финальную валидацию советниками через skill `council-validate` по реализованному change и приложить меморандум с вердиктом; исправить блокеры или вынести их в решения владельца до отметки задач выполненными.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после двух раундов исправлений).
+
+**Круг 1 (2 советника: backend/security/sync, frontend/UX):** FIX-FIRST.
+- **Backend/security/sync (3 блокера + P2):**
+  1. `store_snapshot` ломал ручной `/items/{id}/skip` и Яндекс-импорт (`already_removed`/возврат в pending); removed-логика должна применяться только к Spotify-синку и не трогать ручные skip.
+  2. `net_guard`/`spotify_public`: `client.request` без `stream=True` буферизовал весь ответ до `read_limited`; редиректы и short-link не проходили лимит чтения.
+  3. `truncated` не срабатывал на реальном embed-плейлисте (нет `trackCount`; 50-трековый лимит считался полным списком).
+  P2: `trackList` не-list у track-сущности ронял ассистента; сетевой DNS/EgressError мапился в 400 вместо 502; 429 без no-store; `new_playlist_name` без max_length; тесты лимитов/не-владельца.
+- **Frontend (1 P1 + P2/P3):**
+  1. «Обновить экспорт» отсутствовала в `preview` (рендер только `<Preview>`, кнопка в `<Progress>`) — preview-синк из спеки/README был недоступен.
+  2. Плейлист >100 треков ломал `DownloadIn.items max_length=100` английским 422, не учитывался `max_download_items`; нет web-тестов нового UI; `picked` после синка не пересчитывался.
+
+**Исправления (раунд 1):** коммиты `4f529e2` (manual-skip/Яндекс регрессия, потоковое чтение/лимиты на всех хопах и short-link, эвристика `truncated` для playlist ≥50/по признакам, устойчивый парсер, 502 на сетевые ошибки, no-store 429, max_length, тесты) и `ccf5c1b` (sync-блок вынесен в ImportPage для preview/неактивных, слайс/батчи >100 с русским сообщением, пересчёт picked, web-тесты). Backend re-check — **PASS**.
+
+**Круг 2 (2 верификатора):** найден 1 дефект: после синка запущенного импорта (`status=running`) блок синка/notice скрывался, diff не показывался; `reconcilePicked` мутировал `knownCollections` внутри setState-апдейтера (StrictMode); фронт жёстко резал на 100 вместо батчей.
+**Исправление:** коммит `1c0a15d`: notice вынесен в ImportPage и виден после running/done; `reconcilePicked` сделан чистым (picked+known в одном state), StrictMode-safe; >100 треков скачиваются последовательными батчами по 100, первый с `new_playlist_name`, следующие с `playlist_id` из ответа первого; при 422 (меньший `max_download_items`) сервер отдаёт русский detail с фактическим лимитом; тесты/README/API обновлены. Финальный re-check — **PASS**.
+
+**Решения владельца/принятые ограничения:** (1) embed-плейлист Spotify ограничен ~50 треками — отдаётся `truncated=true`; (2) `external_id` плейлиста по названию: переименование создаёт новый плейлист (старые импорты без данных — рабочих инстансов нет); (3) пустой экспорт → 400 (очистка через удаление импорта/плейлиста); (4) `StreamingHistory` не импортируется (Open Question в design), рекомендации уже получают лайки/плейлисты/альбомы/артистов из импорта; (5) резолвер использует общий search-bucket; (6) при недоступности embed (404/451/502) показывается русская ошибка, без Premium/Web API/аудио.
+
+**Доказательства:** `pyright` 0; `ruff check`/`format --check` чисто; Hub `pytest -q -n 4` → **1423 passed / 99 skipped**; web **53 tests** + typecheck/build; `openspec validate spotify-public-integration --strict` valid; живые проверки: `open.spotify.com/track/2hhGjYncdykHxnxuqMURnN` → «原子崩し» / «KISIDA KYODAN & THE AKEBOSHI ROCKETS» / 208 c (audioPreview отсутствует), embed-плейлист `37i9dQZF1E8OQNWfeaKLtN` → 50 треков, `truncated=true`. Task ids: pass 1 — `task_2e31905a8a82`, `task_1f8c7f49117a`; fix — `task_6f487e19530f`, `task_ec2c038b1e4d`; финальный re-check — `task_87773a3f4c31`.
+
+**Уверенность:** высокая (код/тесты/живой резолвер). Остаточный риск: формат embed-страницы Spotify может измениться (ошибки обрабатываются русским 502), geo-блокировки (451), лимит 50 треков embed.
+
+**Ростер:** 2 советника (pass 1) + 2 верификатора (re-check) + финальный re-check; фолбэков не было.
