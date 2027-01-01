@@ -96,10 +96,12 @@ function detailToMessage(detail: unknown, status: number): string {
     if (msgs.length) return `Неверные данные: ${msgs.join('; ')}`;
   }
   if (status === 401) return 'Требуется вход';
-  if (status === 403) return 'Нет доступа';
+  if (status === 403) return 'Недостаточно прав для этого действия';
   if (status === 404) return 'Не найдено';
-  if (status === 413) return 'Файл слишком большой';
-  if (status === 429) return 'Слишком много запросов, попробуйте позже';
+  if (status === 409) return 'Состояние уже изменилось — обновите данные и повторите';
+  if (status === 413) return 'Слишком большой запрос или файл';
+  if (status === 422) return 'Неверные данные';
+  if (status === 429) return 'Слишком много запросов — подождите и попробуйте снова';
   if (status >= 500) return 'Ошибка сервера';
   return `Ошибка ${status}`;
 }

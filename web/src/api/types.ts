@@ -146,6 +146,7 @@ export interface Candidate {
   score?: number;
   enriched?: boolean;
   extra?: Record<string, unknown>;
+  /** signed candidate token (`candidate_token` of `DownloadTrackIn`); raw `candidate` fallback only when absent */
   token?: string | null;
 }
 
@@ -711,7 +712,9 @@ export interface ChatIn {
 export interface ChatAction {
   type: string;
   summary?: string;
+  /** new proposals: the validated arguments, e.g. `delete_playlist` has `playlist_ids: string[]` */
   args?: Record<string, unknown>;
+  /** legacy proposal shape: one `delete_playlist` action per playlist with a bare `playlist_id` */
   playlist_id?: string;
   playlist_ids?: string[];
   name?: string;

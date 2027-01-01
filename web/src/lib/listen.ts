@@ -4,6 +4,7 @@ import type { LaunchOrigin, ListenOut } from '../api/types';
 import { startDownload } from './actions';
 import { hubEvents } from './events';
 import { NATIVE_PLAYING_EVENT, canPlayAll, pauseNative, webPlayerShown } from './player';
+import { reportListened } from './listened';
 import { listeningAccount, newEventId, newLaunch, playEvent, routeContext, type Launch } from './plays';
 
 /** Listening to catalog tracks before downloading them, in the page itself (one `<audio>`): the Hub picks the
@@ -279,6 +280,7 @@ function reportStart() {
   p.uid = state.info.uid ?? state.track?.uid ?? null;
   p.anchor = performance.now();
   playEvent('start', { ref: p.ref, uid: p.uid }, { context: p.context, playback_id: p.playbackId, device_id: deviceId, listened_ms: 0, track_metadata: metadata(), account: p.account, launch_id: p.launch.id, launch_origin: p.launch.origin });
+  void reportListened(p.ref);
   checkpoint();
 }
 

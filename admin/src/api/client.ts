@@ -44,10 +44,12 @@ function detailToMessage(detail: unknown, status: number): string {
     if (messages.length) return `Неверные данные: ${messages.join('; ')}`;
   }
   if (status === 401) return 'Требуется вход';
-  if (status === 403) return 'Нет доступа';
+  if (status === 403) return 'Недостаточно прав для этого действия';
   if (status === 404) return 'Не найдено';
   if (status === 409) return 'Настройки уже изменены другим администратором, обновите страницу';
+  if (status === 413) return 'Слишком большой запрос';
   if (status === 422) return 'Неверные данные';
+  if (status === 429) return 'Слишком много запросов — подождите и попробуйте снова';
   if (status >= 500) return 'Ошибка сервера';
   return `Ошибка ${status}`;
 }
@@ -70,6 +72,7 @@ async function refreshSession(): Promise<boolean> {
       method: 'POST',
       headers: { Accept: 'application/json' },
       credentials: 'include',
+      cache: 'no-store',
     });
     return response.ok;
   } catch {
@@ -89,7 +92,7 @@ export async function request<T>(method: string, path: string, options: RequestO
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, { method, headers, body, credentials: 'include' });
+  const response = await fetch(path, { method, headers, body, credentials: 'include', cache: 'no-store' });
   if (response.status === 401 && !options.retried && !NO_REFRESH.some((prefix) => path.startsWith(prefix))) {
     if (await refreshSession()) {
       return request<T>(method, path, { body: options.body, retried: true });

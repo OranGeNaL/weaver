@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isMetered, listenStreamUrl } from './client';
+import { ApiError, isMetered, listenStreamUrl, request } from './client';
 
 /** `q=mobile` (design §7, task 3.3): a metered or 2G/3G network asks the Hub for the light variant; a fast or unknown
  * network sends no `q` at all. */
@@ -21,5 +21,28 @@ describe('listenStreamUrl', () => {
     expect(isMetered(null)).toBe(false);
     expect(isMetered({ saveData: false, effectiveType: '4g' })).toBe(false);
     expect(isMetered({ saveData: true })).toBe(true);
+  });
+});
+
+describe('API error messages', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps 413/429/403/409/422 when the server sends no detail', async () => {
+    for (const [status, expected] of [
+      [413, 'Слишком большой запрос или файл'],
+      [429, 'Слишком много запросов — подождите и попробуйте снова'],
+      [403, 'Недостаточно прав для этого действия'],
+      [409, 'Состояние уже изменилось — обновите данные и повторите'],
+      [422, 'Неверные данные'],
+    ] as const) {
+      vi.stubGlobal('fetch', async () => new Response('nope', { status }));
+      await expect(request('GET', `/api/status-${status}`)).rejects.toMatchObject({
+        status,
+        message: expected,
+      });
+      await expect(request('GET', `/api/status-${status}`)).rejects.toBeInstanceOf(ApiError);
+    }
   });
 });

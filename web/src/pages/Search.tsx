@@ -421,7 +421,14 @@ function FileResults({ res, skeleton, empty }: { res: AsyncState<ProviderSearchO
   const download = async (c: Candidate) => {
     const key = `${c.provider}:${c.provider_id}`;
     setQueued((m) => ({ ...m, [key]: 'busy' }));
-    const r = await startDownload({ items: [{ artist: c.artist, title: c.title, explicit: c.explicit ?? null, duration_s: c.duration_s ?? null, candidate: c }] });
+    const item = {
+      artist: c.artist,
+      title: c.title,
+      explicit: c.explicit ?? null,
+      duration_s: c.duration_s ?? null,
+      ...(c.token ? { candidate_token: c.token } : { candidate: c }),
+    };
+    const r = await startDownload({ items: [item] });
     if (r) markQueued(fileRef(c)); // the player shows it too
     setQueued((m) => {
       const next = { ...m };
