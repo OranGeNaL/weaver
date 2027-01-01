@@ -7,15 +7,18 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -821,6 +824,49 @@ class SmartHidden(Base):
     artist: Mapped[str] = mapped_column(String(256), default="", server_default="")
     title: Mapped[str] = mapped_column(String(256), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InstanceSettingsState(Base):
+    """The singleton row of the instance settings: global revision and the lock for writers."""
+
+    __tablename__ = "instance_settings_state"
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+
+
+class InstanceSettingsOverride(Base):
+    """One non-secret AppConfig value changed through the admin panel (Postgres is the source of truth)."""
+
+    __tablename__ = "instance_settings_overrides"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class InstanceSettingsHistory(Base):
+    """Append-only audit of instance settings changes: actor snapshot, values, comment and rollback snapshot."""
+
+    __tablename__ = "instance_settings_history"
+    __table_args__ = (
+        CheckConstraint("action IN ('set','reset','rollback')", name="ck_instance_settings_history_action"),
+        Index("ix_instance_settings_history_revision", text("revision DESC")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    changes: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    actor_username: Mapped[str] = mapped_column(String(128), nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("now()")
+    )
 
 
 @event.listens_for(Album, "before_insert")

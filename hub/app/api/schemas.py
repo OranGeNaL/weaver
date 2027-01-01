@@ -204,6 +204,59 @@ class AdminUserDetailOut(AdminUserOut):
     recent_downloads: list[AdminDownloadOut] = []
 
 
+class AdminSettingOut(BaseModel):
+    """One allowlisted instance setting with its effective/default/config values and change metadata."""
+
+    key: str
+    group: str
+    title: str
+    description: str = ""
+    value: Any
+    default_value: Any
+    config_value: Any
+    source: Literal["default", "config", "override"]
+    applies: Literal["runtime", "restart"]
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class AdminSettingsOut(BaseModel):
+    revision: int
+    settings: list[AdminSettingOut]
+
+
+class AdminSettingsUpdateIn(BaseModel):
+    revision: int = Field(ge=0)
+    changes: dict[str, Any]
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class AdminSettingsRollbackIn(BaseModel):
+    revision: int = Field(ge=0)
+    to_revision: int = Field(ge=0)
+    comment: str | None = Field(default=None, max_length=500)
+
+
+class AdminSettingsChangeOut(BaseModel):
+    key: str
+    old_value: Any
+    new_value: Any
+
+
+class AdminSettingsActorOut(BaseModel):
+    id: int | None
+    username: str
+
+
+class AdminSettingsHistoryOut(BaseModel):
+    revision: int
+    created_at: datetime
+    action: Literal["set", "reset", "rollback"]
+    changes: list[AdminSettingsChangeOut]
+    actor: AdminSettingsActorOut
+    comment: str | None = None
+
+
 # --- library -----------------------------------------------------------------------------
 
 

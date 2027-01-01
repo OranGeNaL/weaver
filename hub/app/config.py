@@ -202,6 +202,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
     config_file: Path = Path("/config/config.yaml")
     static_dir: Path = Path(__file__).parent / "static"
+    admin_static_dir: Path = Path(__file__).parent / "admin_static"
 
     # Postgres connection string of the Hub: postgresql+asyncpg://user:password@host:5432/db.
     # Required: the Hub refuses to start without it, and SQLite is not supported. Tests use TEST_DATABASE_URL.

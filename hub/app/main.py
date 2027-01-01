@@ -7,7 +7,9 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db
@@ -59,6 +61,13 @@ async def lifespan(app: FastAPI):
     await db.ensure_search_locale()
     await asyncio.to_thread(db.run_migrations)
 
+    from app import instance_settings
+
+    try:
+        await instance_settings.refresh_settings_from_db(s)
+    except Exception:
+        log.exception("не удалось загрузить настройки инстанса из БД")
+
     from app import bootstrap
 
     await bootstrap.bootstrap_from_env()
@@ -107,6 +116,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     from app.api import (
         admin,
+        admin_settings,
         auth,
         catalog,
         downloads,
@@ -140,6 +150,13 @@ def create_app() -> FastAPI:
         """An OIDC step failed: the provider's error becomes the API's Russian `detail` with its status."""
         return JSONResponse(status_code=exc.status, content={"detail": exc.detail})
 
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        """Admin settings errors stay Russian `{"detail": "<строка>"}`; other endpoints keep their format."""
+        if request.url.path.startswith("/api/admin/settings"):
+            return JSONResponse(status_code=422, content={"detail": "Неверные данные запроса"})
+        return await request_validation_exception_handler(request, exc)
+
     for r in (
         auth.router,
         search.router,
@@ -158,6 +175,7 @@ def create_app() -> FastAPI:
         events.router,
         system.router,
         admin.router,
+        admin_settings.router,
         insights.router,
     ):
         app.include_router(r)
@@ -172,6 +190,43 @@ def create_app() -> FastAPI:
     async def unhandled(request: Request, exc: Exception):
         log.exception("unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
+
+    @app.middleware("http")
+    async def admin_settings_no_store(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/admin/settings"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_root():
+        if not (get_settings().admin_static_dir / "index.html").is_file():
+            return JSONResponse({"detail": "Админ-панель не собрана"}, status_code=404)
+        return RedirectResponse("/admin/", status_code=308)
+
+    @app.get("/admin/assets/{path:path}", include_in_schema=False)
+    async def admin_assets(path: str):
+        admin_static = get_settings().admin_static_dir
+        if not (admin_static / "index.html").is_file():
+            return JSONResponse({"detail": "Админ-панель не собрана"}, status_code=404)
+        root = (admin_static / "assets").resolve()
+        f = (root / path).resolve()
+        if not path or root not in f.parents or not f.is_file():
+            return JSONResponse({"detail": "Файл не найден"}, status_code=404)
+        return FileResponse(f)
+
+    @app.get("/admin/{path:path}", include_in_schema=False)
+    async def admin_spa(path: str):
+        admin_static = get_settings().admin_static_dir
+        index = admin_static / "index.html"
+        if not index.is_file():
+            return JSONResponse({"detail": "Админ-панель не собрана"}, status_code=404)
+        if path:
+            root = admin_static.resolve()
+            f = (admin_static / path).resolve()
+            if root in f.parents and f.is_file():
+                return FileResponse(f)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     static = get_settings().static_dir
     if (static / "index.html").is_file():
