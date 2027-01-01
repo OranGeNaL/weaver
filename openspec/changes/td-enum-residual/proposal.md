@@ -2,7 +2,7 @@
 
 `td-enum-check-constraints` закрыл первый набор колонок, но оставил два разрыва в том же инварианте:
 
-1. `favorite_subjects.target_type` (`app/models.py:618`, `String(16)`) читается как Literal:
+1. `favorite_subjects.target_type` (`app/models.py:621`, `String(16)`) читается как Literal:
    `target_type=cast(TargetType, state.target_type)` (`app/favorites.py:387`, `TargetType = Literal["track",
    "album", "artist"]`). Это ровно тот failure mode, из-за которого заводился прошлый change: невалидное
    значение из старой строки всплывает `ResponseValidationError` на чтении, а не отказом на записи.
@@ -24,7 +24,8 @@
   наоборот — ни одно `ck_*` из БД не потеряно в моделях. Расхождение — падение теста с указанием пары
   «таблица.ограничение».
 - Не менять API, формат ответов и валидные пути записи: `FavoriteSubject` пишется из Pydantic-схем, где
-  `TargetType` уже провалидирован.
+  `target_type` уже провалидирован `Literal`'ом `FavoriteTarget` (`app/api/schemas.py:347`, набор совпадает с
+  `TargetType`).
 
 ## Capabilities
 

@@ -2,12 +2,16 @@
 
 См. `proposal.md` — Why. Состояние, важное для решений:
 
-- `FavoriteSubject` (`app/models.py:614-618`): `target_type: Mapped[str] = mapped_column(String(16))`,
-  `__table_args__` содержит только `UniqueConstraint`; значение читается кастом
+- `FavoriteSubject` (`app/models.py:610-624`): `target_type: Mapped[str] = mapped_column(String(16))`
+  (`app/models.py:621`), до change'а `__table_args__` содержал только `UniqueConstraint`; значение читается кастом
   `cast(TargetType, state.target_type)` (`app/favorites.py:387`), `TargetType = Literal["track","album","artist"]`
-  (`app/favorites.py:35`). Запись идёт из Pydantic-схем, где тип уже `TargetType`.
+  (`app/favorites.py:35`). Запись идёт из Pydantic-схем, где `FavoriteTarget` (`app/api/schemas.py:346-347`)
+  объявляет собственный параллельный `Literal["track", "album", "artist"]` с тем же набором, что и `TargetType`
+  (pre-existing факт, вне scope change'а).
 - Миграция `j0f7e3c5d9a4` (архив `td-enum-check-constraints`) создаёт 8 констрейнтов через
-  `create_check_constraint` в `upgrade` и `drop_constraint` в `downgrade`; текущий head — `j0f7e3c5d9a4`.
+  `create_check_constraint` в `upgrade` и `drop_constraint` в `downgrade`; текущий head до change'а —
+  `j0f7e3c5d9a4`. Вместе с `ck_artists_name_norm_not_empty` (`app/models.py:206`, миграция `d4e8b1c7a2f5`)
+  до новой миграции в `models.metadata` 9 ограничений `ck_*`, после неё — 10.
 - `alembic check` красный из-за pre-existing дрейфа (trgm-индексы, inline `ix_download_items_*`) и CHECK
   не сравнивает; `models.metadata` при этом полный и корректный.
 - Паритетный тест `hub/tests/test_enum_constraints.py` параметризован кейсами `(таблица, колонка, Literal,
@@ -34,7 +38,7 @@
 в `FavoriteSubject.__table_args__` + `create_check_constraint`/`drop_constraint` в новой ревизии с
 `down_revision = "j0f7e3c5d9a4"`.
 
-Почему: совпадает со стилем уже принятых 8 ограничений; `String(16)` остаётся как есть (native enum
+Почему: совпадает со стилем уже принятых 9 ограничений (8 из `j0f7e3c5d9a4` + `ck_artists_name_norm_not_empty`); `String(16)` остаётся как есть (native enum
 отвергнут в прошлом change'е из-за сложности `ALTER TYPE`); `NULL` не встречается — колонка NOT NULL.
 
 ### 2. Тест паритета моделей и миграций читает `models.metadata` (выбрано)
@@ -61,9 +65,11 @@
 - [Нормализация выражений может дать ложное расхождение] → тест сравнивает множества имён отдельно от
   выражений: имя проверяется строго, выражение — нормализованно; при расхождении тест печатает оба текста.
 - [Новое ограничение ломает существующие тесты, пишущие произвольный `target_type`] → поиск по `hub/tests`
-  по `target_type`; все записи должны использовать `TargetType`.
+  по `target_type`; все записи должны использовать значения из набора `TargetType` (через `FavoriteTarget`).
 - [Pydantic-схемы допускают `target_type`, отсутствующий в Literal] → `TargetType` — Literal в
-  `app/favorites.py`, используется в `FavoriteTarget`; паритетный тест ловит расхождение при изменении набора.
+  `app/favorites.py`; `FavoriteTarget` (`app/api/schemas.py:347`) объявляет отдельный параллельный
+  `Literal["track", "album", "artist"]` (pre-existing, вне scope); паритетный тест ловит расхождение при
+  изменении набора.
 - [Тест паритета требует мигрированной БД в фикстуре] → использует существующую фикстуру `pg_url`/
   `template_name`; дополнительных баз не создаёт.
 
@@ -73,8 +79,8 @@
 2. `alembic revision -m "favorite subjects target type check"`, `down_revision = "j0f7e3c5d9a4"`;
    `upgrade` — `create_check_constraint`, `downgrade` — `drop_constraint`.
 3. Прогнать `alembic upgrade head`, `downgrade -1`, `upgrade head` на чистой БД.
-4. Откат: `downgrade -1` удаляет только `ck_favorite_subjects_target_type`; остальные 8 ограничений не
-   затрагиваются. Код без миграции не работает (модель объявляет констрейнт) — откатывать вместе.
+4. Откат: `downgrade -1` удаляет только `ck_favorite_subjects_target_type`; остальные 9 ограничений
+   (8 из `j0f7e3c5d9a4` + `ck_artists_name_norm_not_empty`) не затрагиваются. Код без миграции не работает (модель объявляет констрейнт) — откатывать вместе.
 
 ## Open Questions
 
