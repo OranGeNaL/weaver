@@ -1,8 +1,10 @@
 """Bilibili: бесплатный неофициальный источник пользовательских re-upload'ов (download-only).
 
 Поиск идёт через публичный web API (`api.bilibili.com/x/web-interface/search/type?search_type=video`) с
-egress-guard/allowlist, User-Agent/Referer, rate limit и TTL-кэшем на экземпляре. Аудио не стримится напрямую:
-`streams = False`, файл скачивается yt-dlp по строго проверенному BV id в staging и затем стримится через
+egress-guard/allowlist, synthetic browser-cookies (`buvid3`/`b_nut`), User-Agent/Referer, rate limit и TTL-кэшем
+на экземпляре. Аудио не стримится напрямую: `streams = False`, файл скачивается yt-dlp по строго проверенному
+BV id в staging, а при risk-control/CDN-ошибке — fallback через `x/web-interface/view` + `x/player/playurl`
+(DASH-аудио с Range-загрузкой по allowlist CDN хостов и remux/encode через ffmpeg), затем стримится через
 локальную копию (`app.listen`). Источник неофициальный: это пользовательские загрузки, возможен ToS/правовой риск.
 """
 
@@ -11,13 +13,16 @@ from __future__ import annotations
 import asyncio
 import html
 import inspect
+import json
 import logging
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
+from subprocess import DEVNULL, PIPE
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -47,6 +52,8 @@ from app.providers.reuploads import as_reupload
 log = logging.getLogger(__name__)
 
 SEARCH_URL = "https://api.bilibili.com/x/web-interface/search/type"
+VIEW_URL = "https://api.bilibili.com/x/web-interface/view"
+PLAYURL_URL = "https://api.bilibili.com/x/player/playurl"
 VIDEO_URL = "https://www.bilibili.com/video/{bvid}"
 REFERER = "https://www.bilibili.com/"
 BROWSER_UA = (
@@ -57,6 +64,10 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _BV_IN_TEXT_RE = re.compile(r"BV[0-9A-Za-z]{10}")
 _AUDIO_EXTS = {".m4a", ".mp3", ".mp4", ".aac", ".opus", ".ogg", ".flac", ".webm"}
 _MAX_CACHE = 128
+_CDN_ALLOW_HOSTS = ("*.bilivideo.com", "*.akamaized.net")
+_CDN_ALLOW_HOSTS_SUFFIXES = (".bilivideo.com", ".akamaized.net")
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
+_COOKIE_SECRET_RE = re.compile(r"(?i)(?:buvid3|b_nut|buvid4|sessdata|bili_jct|dedeuserid)\s*=\s*[^;\s]+")
 
 # Шумовые ролики: клипы, тизеры, трейлеры, превью, PV/CM/OP/ED-нарезки. Слово ED/OP само по себе не шум:
 # полные «ED完整版»/«完整版» должны проходить.
@@ -69,19 +80,80 @@ NOISE_RE = re.compile(rf"(?:{REUPLOAD_NOISE_RE.pattern})|(?<!\w)(?:{_EXTRA_NOISE
 ProgressCb = Callable[[float], Any]
 
 
+def redact_secrets(text: str) -> str:
+    """Strip signed URLs and cookie values from upstream messages before logging."""
+    text = _URL_RE.sub("<url>", text)
+    return _COOKIE_SECRET_RE.sub("<cookie>", text)
+
+
+class _UrlRedactingFilter(logging.Filter):
+    """Redact signed URLs/cookies from third-party HTTP client log records (httpx logs every request URL)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            original = record.getMessage()
+        except Exception:
+            return True
+        redacted = redact_secrets(original)
+        if redacted != original:
+            record.msg = redacted
+            record.args = ()
+        return True
+
+
+def _install_http_log_redaction() -> None:
+    for name in ("httpx", "httpcore"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, _UrlRedactingFilter) for f in lg.filters):
+            lg.addFilter(_UrlRedactingFilter())
+
+
+_install_http_log_redaction()
+
+
+class _RetryFallback(Exception):
+    """yt-dlp did not produce a file; caller should try the playurl fallback."""
+
+
+class _CdnStatusError(Exception):
+    """Bilibili CDN responded with an unexpected HTTP status."""
+
+    def __init__(self, status: int):
+        super().__init__(f"CDN HTTP {status}")
+        self.status = status
+
+
 class _BiliLogger:
     def debug(self, msg: str) -> None:
         if not msg.startswith("[debug]"):
-            log.debug("%s", msg)
+            log.debug("%s", redact_secrets(msg))
 
     def info(self, msg: str) -> None:
-        log.debug("%s", msg)
+        log.debug("%s", redact_secrets(msg))
 
     def warning(self, msg: str) -> None:
-        log.warning("yt-dlp bilibili: %s", msg)
+        log.warning("yt-dlp bilibili: %s", redact_secrets(msg))
 
     def error(self, msg: str) -> None:
-        log.error("yt-dlp bilibili: %s", msg)
+        log.error("yt-dlp bilibili: %s", redact_secrets(msg))
+
+
+async def _extract_audio(raw: Path, out: Path, audio_format: str) -> None:
+    """Remux AAC from DASH `.m4s` into `.m4a` (or transcode to mp3 when configured)."""
+    if audio_format == "mp3":
+        args = ["ffmpeg", "-y", "-v", "error", "-i", str(raw), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(out)]
+    else:
+        args = ["ffmpeg", "-y", "-v", "error", "-i", str(raw), "-vn", "-c:a", "copy", str(out)]
+    proc = await asyncio.create_subprocess_exec(*args, stdout=DEVNULL, stderr=PIPE)
+    _, _err = await proc.communicate()
+    if proc.returncode != 0:
+        raise ProviderError("Bilibili: не удалось подготовить аудиофайл")
+
+    def valid_output() -> bool:
+        return out.is_file() and out.stat().st_size > 0
+
+    if not await asyncio.to_thread(valid_output):
+        raise ProviderError("Bilibili: не удалось подготовить аудиофайл")
 
 
 def parse_duration(value: object) -> int | None:
@@ -264,6 +336,12 @@ class BilibiliProvider:
         self.client = client or make_client(timeout=cfg.search_timeout_s)
         self.limiter = RateLimiter(cfg.rate_per_sec)
         self._cache: dict[tuple[str, int], tuple[float, list[Candidate]]] = {}
+        self._cookie = self._fresh_cookie()
+
+    @staticmethod
+    def _fresh_cookie() -> str:
+        """Synthetic browser-like cookie that Bilibili's risk control accepts for public API/yt-dlp."""
+        return f"buvid3={uuid.uuid4()}infoc; b_nut={int(time.time())}"
 
     # ------------------------------------------------------------------ search
 
@@ -286,73 +364,79 @@ class BilibiliProvider:
         self._cache[key] = (now, [c.model_copy(deep=True) for c in cands])
 
     async def _request(self, keyword: str) -> list[Any]:
-        headers = {
-            "User-Agent": BROWSER_UA,
-            "Referer": REFERER,
-            "Accept": "application/json",
-        }
         params = {"search_type": "video", "keyword": keyword, "page": "1"}
-        try:
-            await self.limiter.wait()
-
-            async def fetch() -> tuple[int, bytes]:
-                resp = await safe_request(
-                    self.client,
-                    "GET",
-                    SEARCH_URL,
-                    params=params,
-                    headers=headers,
-                    allow_hosts=tuple(self.cfg.domains),
-                    strict_hosts=True,
-                    max_redirects=2,
-                    stream=True,
-                    timeout=self.cfg.search_timeout_s,
-                )
-                try:
-                    body = await read_limited(resp, self.cfg.max_response_bytes)
-                    return resp.status_code, body
-                finally:
-                    await resp.aclose()
-
-            status, body = await asyncio.wait_for(fetch(), self.cfg.search_timeout_s)
-        except TimeoutError as e:
-            raise ProviderUnavailable("Bilibili: превышено время ожидания поиска") from e
-        except ResponseTooLarge as e:
-            raise ProviderError("Bilibili: ответ превышает допустимый размер") from e
-        except EgressError as e:
-            log.info("bilibili search rejected by egress guard: %s", e)
-            raise ProviderUnavailable("Bilibili: запрос отклонён политикой безопасности") from None
-        except httpx.HTTPError as e:
-            log.info("bilibili search request failed: %r", e)
-            raise ProviderUnavailable("Bilibili недоступен") from e
-        if status != 200:
-            if status in (412, 429):
-                raise ProviderUnavailable(f"Bilibili временно ограничил запросы (HTTP {status})")
-            raise ProviderError(f"Bilibili: HTTP {status}")
-        try:
-            import json
-
-            data = json.loads(body.decode("utf-8", errors="replace"))
-        except ValueError as e:
-            raise ProviderError("Bilibili вернул неверный JSON") from e
-        if not isinstance(data, dict):
-            raise ProviderError("Bilibili вернул неожиданный формат ответа")
-        code = data.get("code")
-        if code != 0:
-            if code == -412:
-                raise ProviderUnavailable("Bilibili временно ограничил запросы (код -412)")
-            if code == -400:
-                raise ProviderError("Bilibili отклонил запрос (код -400)")
-            raise ProviderError(f"Bilibili вернул ошибку (код {code})")
-        payload = data.get("data")
-        if not isinstance(payload, dict):
-            raise ProviderError("Bilibili вернул неожиданный формат ответа")
-        result = payload.get("result")
-        if result is None:
-            return []
-        if not isinstance(result, list):
-            raise ProviderError("Bilibili вернул неожиданный формат ответа")
-        return result
+        for attempt in range(2):
+            headers = {
+                "User-Agent": BROWSER_UA,
+                "Referer": REFERER,
+                "Accept": "application/json",
+                "Cookie": self._cookie,
+            }
+            try:
+                await self.limiter.wait()
+                async with asyncio.timeout(self.cfg.search_timeout_s):
+                    resp = await safe_request(
+                        self.client,
+                        "GET",
+                        SEARCH_URL,
+                        params=params,
+                        headers=headers,
+                        allow_hosts=tuple(self.cfg.domains),
+                        strict_hosts=True,
+                        max_redirects=2,
+                        stream=True,
+                        timeout=self.cfg.search_timeout_s,
+                    )
+                    try:
+                        status = resp.status_code
+                        body = await read_limited(resp, self.cfg.max_response_bytes)
+                    finally:
+                        await resp.aclose()
+            except TimeoutError as e:
+                raise ProviderUnavailable("Bilibili: превышено время ожидания поиска") from e
+            except ResponseTooLarge as e:
+                raise ProviderError("Bilibili: ответ превышает допустимый размер") from e
+            except EgressError as e:
+                log.info("bilibili search rejected by egress guard: %s", redact_secrets(str(e)))
+                raise ProviderUnavailable("Bilibili: запрос отклонён политикой безопасности") from None
+            except httpx.HTTPError as e:
+                log.info("bilibili search request failed: %r", redact_secrets(str(e)))
+                raise ProviderUnavailable("Bilibili недоступен") from e
+            if status != 200:
+                if status == 412 and attempt == 0:
+                    self._cookie = self._fresh_cookie()
+                    log.info("bilibili search got HTTP 412, retrying once with fresh cookies")
+                    continue
+                if status in (412, 429):
+                    raise ProviderUnavailable(f"Bilibili временно ограничил запросы (HTTP {status})")
+                raise ProviderError(f"Bilibili: HTTP {status}")
+            try:
+                data = json.loads(body.decode("utf-8", errors="replace"))
+            except ValueError as e:
+                raise ProviderError("Bilibili вернул неверный JSON") from e
+            if not isinstance(data, dict):
+                raise ProviderError("Bilibili вернул неожиданный формат ответа")
+            code = data.get("code")
+            if code != 0:
+                if code == -412 and attempt == 0:
+                    self._cookie = self._fresh_cookie()
+                    log.info("bilibili search got risk-control -412, retrying once with fresh cookies")
+                    continue
+                if code == -412:
+                    raise ProviderUnavailable("Bilibili временно ограничил запросы (код -412)")
+                if code == -400:
+                    raise ProviderError("Bilibili отклонил запрос (код -400)")
+                raise ProviderError(f"Bilibili вернул ошибку (код {code})")
+            payload = data.get("data")
+            if not isinstance(payload, dict):
+                raise ProviderError("Bilibili вернул неожиданный формат ответа")
+            result = payload.get("result")
+            if result is None:
+                return []
+            if not isinstance(result, list):
+                raise ProviderError("Bilibili вернул неожиданный формат ответа")
+            return result
+        raise ProviderUnavailable("Bilibili временно ограничил запросы (HTTP 412)")
 
     async def search(self, q: TrackQuery, limit: int = 10) -> list[Candidate]:
         variants = _query_variants(q)
@@ -431,6 +515,218 @@ class BilibiliProvider:
         }
         return opts
 
+    @staticmethod
+    def _cdn_allowed(url: str) -> bool:
+        if not isinstance(url, str) or not url.strip():
+            return False
+        parts = urlsplit(url.strip())
+        if parts.scheme != "https" or parts.username is not None or parts.password is not None:
+            return False
+        host = (parts.hostname or "").lower().rstrip(".")
+        return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _CDN_ALLOW_HOSTS_SUFFIXES)
+
+    async def _api_json(self, url: str, params: dict[str, str]) -> dict[str, Any]:
+        for attempt in range(2):
+            headers = {
+                "User-Agent": BROWSER_UA,
+                "Referer": REFERER,
+                "Accept": "application/json",
+                "Cookie": self._cookie,
+            }
+            try:
+                await self.limiter.wait()
+                resp = await safe_request(
+                    self.client,
+                    "GET",
+                    url,
+                    params=params,
+                    headers=headers,
+                    allow_hosts=tuple(self.cfg.domains),
+                    strict_hosts=True,
+                    allow_ports=(443,),
+                    max_redirects=2,
+                    stream=True,
+                    timeout=self.cfg.search_timeout_s,
+                )
+                try:
+                    status = resp.status_code
+                    body = await read_limited(resp, self.cfg.max_response_bytes)
+                finally:
+                    await resp.aclose()
+            except TimeoutError as e:
+                raise ProviderError("Bilibili: превышено время ожидания запроса") from e
+            except ResponseTooLarge as e:
+                raise ProviderError("Bilibili: ответ превышает допустимый размер") from e
+            except EgressError as e:
+                log.info("bilibili api rejected by egress guard: %s", redact_secrets(str(e)))
+                raise ProviderError("Bilibili: запрос отклонён политикой безопасности") from None
+            except httpx.HTTPError as e:
+                log.info("bilibili api request failed: %s", redact_secrets(str(e)))
+                raise ProviderError("Bilibili недоступен") from e
+            if status != 200:
+                if status in (403, 412) and attempt == 0:
+                    self._cookie = self._fresh_cookie()
+                    log.info("bilibili api got HTTP %s, retrying once with fresh cookies", status)
+                    continue
+                raise ProviderError(f"Bilibili: HTTP {status}")
+            try:
+                data = json.loads(body.decode("utf-8", errors="replace"))
+            except ValueError as e:
+                raise ProviderError("Bilibili вернул неверный JSON") from e
+            if not isinstance(data, dict):
+                raise ProviderError("Bilibili вернул неожиданный формат ответа")
+            code = data.get("code")
+            if code != 0:
+                if code == -412 and attempt == 0:
+                    self._cookie = self._fresh_cookie()
+                    log.info("bilibili api got risk-control -412, retrying once with fresh cookies")
+                    continue
+                raise ProviderError(f"Bilibili вернул ошибку (код {code})")
+            payload = data.get("data")
+            if not isinstance(payload, dict):
+                raise ProviderError("Bilibili вернул неожиданный формат ответа")
+            return payload
+        raise ProviderError("Bilibili временно ограничил запросы (HTTP 412)")
+
+    async def _download_cdn_url(
+        self,
+        url: str,
+        bvid: str,
+        raw: Path,
+        max_bytes: int,
+        emit: Callable[[float], None],
+    ) -> int:
+        headers = {
+            "User-Agent": BROWSER_UA,
+            "Referer": VIDEO_URL.format(bvid=bvid),
+            "Accept": "*/*",
+            "Range": "bytes=0-",
+            "Cookie": self._cookie,
+        }
+        resp = await safe_request(
+            self.client,
+            "GET",
+            url,
+            headers=headers,
+            allow_hosts=_CDN_ALLOW_HOSTS,
+            allow_ports=(443,),
+            max_redirects=2,
+            stream=True,
+            timeout=min(60.0, self.cfg.download_timeout_s),
+        )
+        try:
+            status = resp.status_code
+            if status not in (200, 206):
+                raise _CdnStatusError(status)
+            declared = _int(resp.headers.get("content-length")) or 0
+            total = declared
+            content_range = resp.headers.get("content-range") or ""
+            if "/" in content_range:
+                parsed_total = _int(content_range.rsplit("/", 1)[-1])
+                if parsed_total:
+                    total = parsed_total
+            if total > max_bytes:
+                raise ProviderError("Bilibili: файл слишком большой")
+            written = 0
+            with raw.open("wb") as fh:
+                async for chunk in resp.aiter_bytes():
+                    if not chunk:
+                        continue
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise ProviderError("Bilibili: файл слишком большой")
+                    fh.write(chunk)
+                    if total:
+                        emit(min(0.9, 0.9 * written / total))
+            if written <= 0:
+                raise ProviderError("Bilibili: CDN вернул пустой файл")
+            return written
+        finally:
+            await resp.aclose()
+
+    def _best_audio_urls(self, payload: dict[str, Any]) -> list[str]:
+        dash = payload.get("dash")
+        if not isinstance(dash, dict):
+            raise ProviderError("Bilibili: playurl не вернул DASH-аудио")
+        audios = dash.get("audio")
+        if not isinstance(audios, list):
+            raise ProviderError("Bilibili: playurl не вернул DASH-аудио")
+        valid = [a for a in audios if isinstance(a, dict) and isinstance(a.get("baseUrl") or a.get("base_url"), str)]
+        if not valid:
+            raise ProviderError("Bilibili: playurl не вернул аудиодорожку")
+
+        def score(a: dict[str, Any]) -> tuple[bool, int]:
+            aid = _int(a.get("id"))
+            bandwidth = _int(a.get("bandwidth")) or 0
+            return (aid == 30280, bandwidth)
+
+        best = max(valid, key=score)
+        urls: list[str] = []
+        base = best.get("baseUrl") or best.get("base_url")
+        backup = best.get("backupUrl") or best.get("backup_url")
+        for item in [base, *(backup if isinstance(backup, list) else [])]:
+            if isinstance(item, str) and item.strip() and self._cdn_allowed(item) and item not in urls:
+                urls.append(item)
+        if not urls:
+            raise ProviderError("Bilibili: недопустимый адрес аудио")
+        return urls
+
+    async def _fetch_playurl(
+        self,
+        bvid: str,
+        stage: Path,
+        emit: Callable[[float], None],
+    ) -> Path:
+        view = await self._api_json(VIEW_URL, {"bvid": bvid})
+        cid = _int(view.get("cid"))
+        duration = _int(view.get("duration"))
+        if cid is None or cid <= 0 or duration is None or duration <= 0:
+            raise ProviderError("Bilibili: не удалось получить данные видео")
+        play = await self._api_json(
+            PLAYURL_URL,
+            {"bvid": bvid, "cid": str(cid), "fnval": "16", "fnver": "0", "fourk": "1"},
+        )
+        urls = self._best_audio_urls(play)
+        raw = safe_staging_path(stage, f"bilibili_{bvid}.raw.m4s")
+        out = safe_staging_path(stage, f"bilibili_{bvid}.{self.cfg.audio_format}")
+        max_bytes = self.cfg.max_file_mb * 1024**2
+        safe_unlink_inside(stage, raw)
+        safe_unlink_inside(stage, out)
+        try:
+            statuses: set[int] = set()
+            downloaded = False
+            for round_no in range(2):
+                for url in urls:
+                    try:
+                        await self._download_cdn_url(url, bvid, raw, max_bytes, emit)
+                        downloaded = True
+                        break
+                    except _CdnStatusError as e:
+                        statuses.add(e.status)
+                        log.info("bilibili cdn returned HTTP %s for %s (url redacted)", e.status, bvid)
+                        safe_unlink_inside(stage, raw)
+                    except (httpx.HTTPError, EgressError) as e:
+                        log.info("bilibili cdn request failed for %s: %s", bvid, redact_secrets(str(e)))
+                        safe_unlink_inside(stage, raw)
+                if downloaded:
+                    break
+                if round_no == 0 and statuses & {403, 412, 567}:
+                    self._cookie = self._fresh_cookie()
+                    log.info("bilibili cdn blocked for %s, retrying once with fresh cookies", bvid)
+                    statuses.clear()
+                    continue
+                break
+            if not downloaded or not raw.is_file():
+                raise ProviderError("Bilibili: не удалось скачать аудио с CDN")
+            await _extract_audio(raw, out, self.cfg.audio_format)
+            resolved = out.resolve()
+            if not resolved.is_relative_to(stage) or not resolved.is_file():
+                raise ProviderError("Путь вне каталога загрузки")
+            emit(1.0)
+            return resolved
+        finally:
+            safe_unlink_inside(stage, raw)
+
     async def fetch(self, c: Candidate, dest_dir: Path, on_progress: ProgressCb | None = None) -> Path:
         safe_bv = validate_provider_id(c.provider_id)
         if not BV_RE.fullmatch(safe_bv):
@@ -443,13 +739,25 @@ class BilibiliProvider:
         loop = asyncio.get_running_loop()
         cancelled = threading.Event()
         last = [-1.0]
+        pending_tasks: set[asyncio.Task[Any]] = set()
 
         def emit(fraction: float) -> None:
             if on_progress is None or (fraction - last[0] < 0.01 and fraction < 1.0):
                 return
             last[0] = fraction
+            try:
+                on_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                on_loop = False
             if inspect.iscoroutinefunction(on_progress):
-                asyncio.run_coroutine_threadsafe(on_progress(fraction), loop)
+                if on_loop:
+                    task = loop.create_task(on_progress(fraction))
+                    pending_tasks.add(task)
+                    task.add_done_callback(pending_tasks.discard)
+                else:
+                    asyncio.run_coroutine_threadsafe(on_progress(fraction), loop)
+            elif on_loop:
+                on_progress(fraction)
             else:
                 loop.call_soon_threadsafe(on_progress, fraction)
 
@@ -492,8 +800,10 @@ class BilibiliProvider:
         def download() -> Path:
             info: Any = None
             # The canonical URL is always the fixed https://www.bilibili.com/video/{BV}; if Bilibili's page CDN
-            # answers 412 (risk-control/cache), retry once with a harmless cache-bypassing query on the same page.
+            # answers 412 (risk-control/cache), retry once with fresher cookies and a harmless cache-bypassing
+            # query on the same page.
             for attempt, target in enumerate((url, f"{url}?spm_id_from=333.1007")):
+                opts["http_headers"] = {"User-Agent": BROWSER_UA, "Referer": REFERER, "Cookie": self._cookie}
                 try:
                     with yt_dlp.YoutubeDL(cast(Any, opts)) as ydl:
                         info = ydl.extract_info(target, download=False, process=False)
@@ -501,9 +811,10 @@ class BilibiliProvider:
                     break
                 except (DownloadError, ExtractorError) as e:
                     msg = str(e).lower()
-                    blocked = "412" in msg or "'html'" in msg or "extension ('html')" in msg
+                    blocked = any(token in msg for token in ("412", "403", "567", "'html'", "extension ('html')"))
                     if attempt == 0 and blocked:
-                        log.info("bilibili %s: page blocked/challenged, retrying cache-bypass URL", safe_bv)
+                        self._cookie = self._fresh_cookie()
+                        log.info("bilibili %s: page/CDN blocked, retrying cache-bypass URL with fresh cookies", safe_bv)
                         continue
                     raise
             requested = (info or {}).get("requested_downloads") or []
@@ -522,8 +833,27 @@ class BilibiliProvider:
                 if resolved.is_relative_to(stage) and resolved.suffix.lower() in _AUDIO_EXTS and resolved.is_file():
                     files.append(resolved)
             if not files:
-                raise ProviderError("Bilibili: файл не найден после загрузки")
+                raise _RetryFallback("yt-dlp did not create an audio file")
             return max(files, key=lambda p: p.stat().st_mtime)
+
+        async def fallback() -> Path:
+            try:
+                return await asyncio.wait_for(
+                    self._fetch_playurl(safe_bv, stage, emit), timeout=self.cfg.download_timeout_s
+                )
+            except TimeoutError:
+                await asyncio.to_thread(cleanup)
+                raise ProviderError("Bilibili: превышено время ожидания загрузки") from None
+            except asyncio.CancelledError:
+                await asyncio.to_thread(cleanup)
+                raise
+            except ProviderError:
+                await asyncio.to_thread(cleanup)
+                raise
+            except Exception as e:
+                log.warning("bilibili playurl fallback failed for %s: %s", safe_bv, redact_secrets(str(e)))
+                await asyncio.to_thread(cleanup)
+                raise ProviderError("Bilibili: не удалось скачать видео") from e
 
         try:
             path = await asyncio.wait_for(asyncio.to_thread(download), timeout=self.cfg.download_timeout_s)
@@ -533,6 +863,7 @@ class BilibiliProvider:
             raise ProviderError("Bilibili: превышено время ожидания загрузки") from None
         except asyncio.CancelledError:
             cancelled.set()
+            await asyncio.to_thread(cleanup)
             raise
         except ProviderError:
             await asyncio.to_thread(cleanup)
@@ -540,14 +871,18 @@ class BilibiliProvider:
         except DownloadCancelled as e:
             await asyncio.to_thread(cleanup)
             raise ProviderError("Загрузка Bilibili отменена") from e
-        except (DownloadError, ExtractorError) as e:
-            log.warning("bilibili yt-dlp failed for %s: %s", safe_bv, e)
+        except (DownloadError, ExtractorError, _RetryFallback) as e:
+            log.warning(
+                "bilibili yt-dlp failed for %s, trying playurl fallback: %s",
+                safe_bv,
+                redact_secrets(str(e)),
+            )
             await asyncio.to_thread(cleanup)
-            raise ProviderError("Bilibili: не удалось скачать видео") from e
+            path = await fallback()
         except Exception as e:
-            log.warning("bilibili fetch failed for %s: %r", safe_bv, e)
+            log.warning("bilibili yt-dlp fetch failed for %s: %s", safe_bv, redact_secrets(str(e)))
             await asyncio.to_thread(cleanup)
-            raise ProviderError("Bilibili: не удалось скачать файл") from e
+            path = await fallback()
 
         resolved = path.resolve()
         if not resolved.is_relative_to(stage):

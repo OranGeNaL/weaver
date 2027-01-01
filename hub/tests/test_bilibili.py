@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import date
 from pathlib import Path
 
@@ -17,13 +18,16 @@ from app.matching.select import rank_candidates
 from app.providers import bilibili as bili_mod
 from app.providers.base import Candidate, ProviderError, ProviderUnavailable, TrackQuery
 from app.providers.bilibili import (
+    PLAYURL_URL,
     SEARCH_URL,
+    VIEW_URL,
     BilibiliProvider,
     clean_title,
     cover_url,
     is_noise,
     parse_duration,
     parse_search_result,
+    redact_secrets,
 )
 
 FIX = Path(__file__).parent / "fixtures" / "bilibili"
@@ -338,6 +342,7 @@ async def test_fetch_m4a_and_progress(provider, monkeypatch, tmp_path):
     assert opts["postprocessors"] == [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]
     assert opts["noplaylist"] is True and opts["overwrites"] is True
     assert opts["http_headers"]["Referer"] == "https://www.bilibili.com/"
+    assert "buvid3=" in opts["http_headers"]["Cookie"] and "b_nut=" in opts["http_headers"]["Cookie"]
     assert "bilibili_BV1sKpg6bEyJ" in opts["outtmpl"]
 
 
@@ -376,6 +381,10 @@ async def test_fetch_errors_outside_staging_and_cancel(provider, monkeypatch, tm
     c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
     assert c is not None
 
+    async def fallback_down(*a: object, **k: object) -> Path:
+        raise ProviderError("Bilibili: fallback недоступен")
+
+    monkeypatch.setattr(provider, "_fetch_playurl", fallback_down)
     FakeYDL.mode = "error"
     FakeYDL.outside = None
     with pytest.raises(ProviderError) as error:
@@ -415,6 +424,288 @@ async def test_fetch_timeout_and_existing_client_close(cfg, monkeypatch, tmp_pat
     await p.aclose()  # external client is not closed by aclose
     assert not client.is_closed
     await client.aclose()
+
+
+@respx.mock
+async def test_search_412_retries_once_with_fresh_cookie(provider, monkeypatch, caplog):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    caplog.set_level(logging.DEBUG)
+    route = respx.get(SEARCH_URL).mock(
+        side_effect=[httpx.Response(412, text="<html>risk control</html>"), httpx.Response(200, json=fixture())]
+    )
+    out = await provider.search(ATOMIC_QUERY, limit=5)
+    assert {c.provider_id for c in out} == {"BV1sKpg6bEyJ", "BV1f3ph61EZA"}
+    assert route.call_count == 2
+    cookies = [call.request.headers["cookie"] for call in route.calls]
+    assert all("buvid3=" in c and "b_nut=" in c for c in cookies)
+    assert cookies[0] != cookies[1]
+    assert "buvid3" not in caplog.text and cookies[0].split(";")[0].split("=")[1] not in caplog.text
+
+
+@respx.mock
+async def test_search_minus_412_retries_once_with_fresh_cookie(provider, monkeypatch):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    route = respx.get(SEARCH_URL).mock(
+        side_effect=[
+            httpx.Response(200, json={"code": -412, "message": "risk control"}),
+            httpx.Response(200, json=fixture()),
+        ]
+    )
+    out = await provider.search(ATOMIC_QUERY, limit=5)
+    assert out and route.call_count == 2
+    assert route.calls[0].request.headers["cookie"] != route.calls[1].request.headers["cookie"]
+
+
+def _view_payload(bvid: str = "BV1sKpg6bEyJ", cid: int = 123456, duration: int = 208) -> dict:
+    return {"code": 0, "data": {"bvid": bvid, "cid": cid, "duration": duration}}
+
+
+def _playurl_payload(base: str, backup: list[str] | None = None) -> dict:
+    return {
+        "code": 0,
+        "data": {
+            "dash": {
+                "audio": [
+                    {
+                        "id": 30216,
+                        "bandwidth": 64000,
+                        "baseUrl": "https://upos-sz-mirrorcosov.bilivideo.com/low.m4s?token=low",
+                        "backupUrl": [],
+                    },
+                    {
+                        "id": 30280,
+                        "bandwidth": 228000,
+                        "baseUrl": base,
+                        "backupUrl": backup or [],
+                    },
+                ]
+            }
+        },
+    }
+
+
+@respx.mock
+async def test_fetch_ytdlp_error_uses_playurl_fallback_with_range(provider, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    caplog.set_level(logging.DEBUG)
+    cdn_url = "https://upos-sz-mirrorcosov.bilivideo.com/audio.m4s?deadbeef=1&sign=secret-sig"
+    view_route = respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json=_view_payload()))
+    play_route = respx.get(PLAYURL_URL).mock(return_value=httpx.Response(200, json=_playurl_payload(cdn_url)))
+    low_route = respx.get("https://upos-sz-mirrorcosov.bilivideo.com/low.m4s?token=low").mock(
+        return_value=httpx.Response(500)
+    )
+    cdn_route = respx.get(cdn_url).mock(
+        return_value=httpx.Response(206, content=b"raw-audio", headers={"content-range": "bytes 0-8/9"})
+    )
+
+    async def fake_extract(raw: Path, out: Path, audio_format: str) -> None:
+        def work() -> None:
+            assert raw.name == "bilibili_BV1sKpg6bEyJ.raw.m4s" and raw.read_bytes() == b"raw-audio"
+            assert audio_format == "m4a" and out.name == "bilibili_BV1sKpg6bEyJ.m4a"
+            out.write_bytes(b"m4a:" + raw.read_bytes())
+
+        await asyncio.to_thread(work)
+
+    monkeypatch.setattr(bili_mod, "_extract_audio", fake_extract)
+    FakeYDL.mode = "error"
+    FakeYDL.outside = None
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    progress: list[float] = []
+    path = await provider.fetch(c, tmp_path / "stage", on_progress=progress.append)
+
+    assert path == (tmp_path / "stage" / "bilibili_BV1sKpg6bEyJ.m4a").resolve()
+    assert path.read_bytes() == b"m4a:raw-audio"
+    assert not (tmp_path / "stage" / "bilibili_BV1sKpg6bEyJ.raw.m4s").exists()
+    assert progress[-1] == 1.0
+    assert view_route.called and play_route.called and cdn_route.called and not low_route.called
+    view_req = view_route.calls.last.request
+    assert view_req.url.params["bvid"] == "BV1sKpg6bEyJ"
+    play_params = play_route.calls.last.request.url.params
+    assert play_params["cid"] == "123456" and play_params["fnval"] == "16"
+    assert play_params["fnver"] == "0" and play_params["fourk"] == "1"
+    for req in (view_req, play_route.calls.last.request, cdn_route.calls.last.request):
+        assert "buvid3=" in req.headers["cookie"] and "b_nut=" in req.headers["cookie"]
+    cdn_req = cdn_route.calls.last.request
+    assert cdn_req.headers["range"] == "bytes=0-"
+    assert cdn_req.headers["referer"] == "https://www.bilibili.com/video/BV1sKpg6bEyJ"
+    assert cdn_req.headers["user-agent"]
+    assert "secret-sig" not in caplog.text and "deadbeef" not in caplog.text and "buvid3" not in caplog.text
+
+
+async def test_fetch_ytdlp_412_retries_with_fresh_cookie_and_cache_bypass(provider, monkeypatch, tmp_path):
+    calls: list[tuple[str, dict]] = []
+
+    class RetryYDL(FakeYDL):
+        def __init__(self, opts: dict) -> None:
+            super().__init__(opts)
+            calls.append(("init", dict(opts["http_headers"])))
+
+        def process_ie_result(self, info: dict, download: bool = False) -> dict:
+            if len([c for c in calls if c[0] == "process"]) == 0:
+                calls.append(("process", {"url": str(info.get("url"))}))
+                raise DownloadError("ERROR: Unable to download webpage: HTTP Error 412")
+            calls.append(("process", {"url": str(info.get("url"))}))
+            return super().process_ie_result(info, download)
+
+        def extract_info(self, url: str, download: bool = False, process: bool = True) -> dict:
+            assert url.startswith("https://www.bilibili.com/video/BV")
+            calls.append(("extract", {"url": url}))
+            return {"id": url.rsplit("/", 1)[-1]}
+
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", RetryYDL)
+    FakeYDL.mode = "ok"
+    FakeYDL.outside = None
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    path = await provider.fetch(c, tmp_path / "stage")
+    assert path.suffix == ".m4a"
+    urls = [c[1]["url"] for c in calls if c[0] == "extract"]
+    assert urls == [
+        "https://www.bilibili.com/video/BV1sKpg6bEyJ",
+        "https://www.bilibili.com/video/BV1sKpg6bEyJ?spm_id_from=333.1007",
+    ]
+    cookies = [c[1]["Cookie"] for c in calls if c[0] == "init"]
+    assert len(cookies) == 2 and "buvid3=" in cookies[1] and cookies[0] != cookies[1]
+
+
+async def test_fetch_ytdlp_without_file_triggers_fallback(provider, monkeypatch, tmp_path):
+    class NoFileYDL(FakeYDL):
+        def process_ie_result(self, info: dict, download: bool = False) -> dict:
+            return {"requested_downloads": []}
+
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", NoFileYDL)
+    called: list[str] = []
+
+    async def fake_playurl(bvid: str, stage: Path, emit: object) -> Path:
+        called.append(bvid)
+        out = stage / f"bilibili_{bvid}.m4a"
+        await asyncio.to_thread(out.write_bytes, b"fallback-audio")
+        return out
+
+    monkeypatch.setattr(provider, "_fetch_playurl", fake_playurl)
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    path = await provider.fetch(c, tmp_path / "stage")
+    assert called == ["BV1sKpg6bEyJ"] and path.read_bytes() == b"fallback-audio"
+
+
+@respx.mock
+async def test_fetch_fallback_rejects_oversized_cdn_file(provider, monkeypatch, tmp_path):
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    cdn = "https://upos-sz-mirrorcosov.bilivideo.com/audio.m4s?deadbeef=1"
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json=_view_payload()))
+    respx.get(PLAYURL_URL).mock(return_value=httpx.Response(200, json=_playurl_payload(cdn)))
+    respx.get(cdn).mock(return_value=httpx.Response(206, content=b"x", headers={"content-length": str(2 * 1024**2)}))
+    FakeYDL.mode = "error"
+    FakeYDL.outside = None
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    provider.cfg = provider.cfg.model_copy(update={"max_file_mb": 1})
+    with pytest.raises(ProviderError, match="слишком большой"):
+        await provider.fetch(c, tmp_path / "stage")
+    assert not any((tmp_path / "stage").glob("bilibili_*"))
+
+
+@respx.mock
+async def test_fetch_fallback_uses_backup_cdn_on_567(provider, monkeypatch, tmp_path):
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    base = "https://upos-sz-mirrorcosov.bilivideo.com/audio.m4s?deadbeef=1"
+    backup = "https://upos-hz-mirrorakam.akamaized.net/backup.m4s?token=2"
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json=_view_payload()))
+    respx.get(PLAYURL_URL).mock(return_value=httpx.Response(200, json=_playurl_payload(base, [backup])))
+    base_route = respx.get(base).mock(return_value=httpx.Response(567))
+    backup_route = respx.get(backup).mock(return_value=httpx.Response(206, content=b"backup"))
+
+    async def fake_extract(raw: Path, out: Path, audio_format: str) -> None:
+        def work() -> None:
+            out.write_bytes(raw.read_bytes())
+
+        await asyncio.to_thread(work)
+
+    monkeypatch.setattr(bili_mod, "_extract_audio", fake_extract)
+    FakeYDL.mode = "error"
+    FakeYDL.outside = None
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    path = await provider.fetch(c, tmp_path / "stage")
+    assert path.read_bytes() == b"backup" and base_route.called and backup_route.called
+
+
+@respx.mock
+async def test_fetch_fallback_mp3_mode_encodes(provider, monkeypatch, tmp_path):
+    monkeypatch.setattr(bili_mod.yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    cdn = "https://upos-sz-mirrorcosov.bilivideo.com/audio.m4s?deadbeef=1"
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json=_view_payload()))
+    respx.get(PLAYURL_URL).mock(return_value=httpx.Response(200, json=_playurl_payload(cdn)))
+    respx.get(cdn).mock(return_value=httpx.Response(206, content=b"raw"))
+    seen: list[str] = []
+
+    async def fake_extract(raw: Path, out: Path, audio_format: str) -> None:
+        seen.append(audio_format)
+
+        def work() -> None:
+            out.write_bytes(b"mp3:" + raw.read_bytes())
+
+        await asyncio.to_thread(work)
+
+    monkeypatch.setattr(bili_mod, "_extract_audio", fake_extract)
+    FakeYDL.mode = "error"
+    FakeYDL.outside = None
+    c = parse_search_result(fixture()["data"]["result"][0], ATOMIC_QUERY)
+    assert c is not None
+    provider.cfg = provider.cfg.model_copy(update={"audio_format": "mp3"})
+    path = await provider.fetch(c, tmp_path / "stage")
+    assert seen == ["mp3"] and path.suffix == ".mp3" and path.name == "bilibili_BV1sKpg6bEyJ.mp3"
+    assert path.read_bytes() == b"mp3:raw"
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://upos-sz-mirrorcosov.bilivideo.com/audio.m4s",
+        "https://evil.test/audio.m4s",
+        "https://127.0.0.1/audio.m4s",
+        "https://upos-sz-mirrorcosov.bilivideo.com.evil.test/audio.m4s",
+        "https://user:pass@upos-sz-mirrorcosov.bilivideo.com/audio.m4s",
+    ],
+)
+@respx.mock
+async def test_fetch_fallback_rejects_unsafe_cdn_urls(provider, monkeypatch, tmp_path, bad_url):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json=_view_payload()))
+    respx.get(PLAYURL_URL).mock(return_value=httpx.Response(200, json=_playurl_payload(bad_url)))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    with pytest.raises(ProviderError, match="недопустимый адрес"):
+        await provider._fetch_playurl("BV1sKpg6bEyJ", stage.resolve(), lambda f: None)
+    assert not any(stage.iterdir())
+
+
+@respx.mock
+async def test_fetch_fallback_view_api_errors_are_russian(provider, monkeypatch, tmp_path):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json={"code": -404, "message": "not found"}))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    with pytest.raises(ProviderError) as error:
+        await provider._fetch_playurl("BV1sKpg6bEyJ", stage.resolve(), lambda f: None)
+    assert str(error.value).startswith("Bilibili") and "not found" not in str(error.value)
+
+    respx.get(VIEW_URL).mock(return_value=httpx.Response(200, json={"code": 0, "data": {"duration": 208}}))
+    with pytest.raises(ProviderError, match="данные видео"):
+        await provider._fetch_playurl("BV1sKpg6bEyJ", stage.resolve(), lambda f: None)
+
+
+def test_redact_secrets_strips_urls_and_cookies():
+    text = "ERROR: https://cdn.test/a.m4s?sign=topsecret Cookie: buvid3=abc123infoc; b_nut=1"
+    redacted = redact_secrets(text)
+    assert "cdn.test" not in redacted and "topsecret" not in redacted
+    assert "abc123infoc" not in redacted and "<url>" in redacted and "<cookie>" in redacted
 
 
 # ---------------------------------------------------------------- config / integration
