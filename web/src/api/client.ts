@@ -51,6 +51,8 @@ import type {
   SearchOut,
   SearchHistoryOut,
   SearchTracksOut,
+  SpotifyImportSyncOut,
+  SpotifyLinkOut,
   SoulseekStatusOut,
   StarIn,
   StarOut,
@@ -284,6 +286,8 @@ export const api = {
 
   // search / catalog
   search: (q: string, signal?: AbortSignal) => cachedGet<SearchOut>(withQuery('/api/search', { q }), signal),
+  spotifyLink: (url: string, signal?: AbortSignal) =>
+    request<SpotifyLinkOut>('GET', withQuery('/api/search/spotify-link', { url }), { signal }),
   searchHistory: (signal?: AbortSignal) => request<SearchHistoryOut>('GET', '/api/search/history', { signal }),
   rememberSearch: (query: string) => request<OkOut>('POST', '/api/search/history', { json: { query } }),
   clearSearchHistory: () => request<OkOut>('DELETE', '/api/search/history'),
@@ -397,6 +401,11 @@ export const api = {
     const form = new FormData();
     for (const file of files) form.append('files', file);
     return request<ImportOut>('POST', '/api/imports/spotify', { form });
+  },
+  importSpotifySync: (id: number, files: File[]) => {
+    const form = new FormData();
+    for (const file of files) form.append('files', file);
+    return request<SpotifyImportSyncOut>('POST', `/api/imports/${id}/spotify`, { form });
   },
   importGet: (id: number, signal?: AbortSignal) => request<ImportOut>('GET', `/api/imports/${id}`, { signal }),
   importItems: (id: number, q: { collection_id?: number; status?: string; match?: string; offset?: number; limit?: number }, signal?: AbortSignal) =>

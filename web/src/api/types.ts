@@ -426,6 +426,28 @@ export interface ProviderSearchOut {
   errors: string[];
 }
 
+export interface SpotifyLinkTrackOut {
+  artist: string;
+  title: string;
+  album?: string | null;
+  duration_s?: number | null;
+  explicit: boolean;
+  spotify_uri?: string | null;
+}
+
+export interface SpotifyLinkOut {
+  kind: 'track' | 'album' | 'playlist';
+  title: string;
+  artists: string[];
+  cover_url?: string | null;
+  release_date?: string | null;
+  explicit?: boolean | null;
+  tracks: SpotifyLinkTrackOut[];
+  track_count: number;
+  truncated: boolean;
+  source: 'spotify';
+}
+
 // --- downloads --------------------------------------------------------------------------------
 
 export type DownloadStatus =
@@ -872,6 +894,13 @@ export interface ImportItemOut {
 export interface ImportItemsOut {
   items: ImportItemOut[];
   total: number;
+}
+
+export interface SpotifyImportSyncOut {
+  import: ImportOut;
+  added: number;
+  removed: number;
+  unchanged: number;
 }
 
 export interface ImportEvent {

@@ -16,6 +16,8 @@ import { extendQueue, markQueued, useListen } from '../lib/listen';
 import { canPlayAll } from '../lib/player';
 import { Link, navigate } from '../lib/router';
 import { MixCard } from './Mix';
+import { SpotifyLinkResult } from '../components/SpotifyLink';
+import { isSpotifyLink } from '../lib/spotify';
 
 export type SearchTab = 'catalog' | 'files' | 'reuploads';
 
@@ -36,7 +38,7 @@ export function SearchPage({ initialQuery, initialTab }: { initialQuery: string;
 
   // Record the query even if its search results are already cached. Tabs share one history.
   useEffect(() => {
-    if (dq.length < 2) return;
+    if (dq.length < 2 || isSpotifyLink(dq)) return;
     let active = true;
     api.rememberSearch(dq).then(
       () => { if (active) setHistoryError(undefined); },
@@ -68,7 +70,7 @@ export function SearchPage({ initialQuery, initialTab }: { initialQuery: string;
             maxLength={512}
             enterKeyHint="search"
             className="input h-12 rounded-full pl-11 pr-11"
-            placeholder="Исполнитель, альбом или трек"
+            placeholder="Исполнитель, альбом, трек или ссылка Spotify"
             aria-label="Поиск"
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -109,7 +111,11 @@ export function SearchPage({ initialQuery, initialTab }: { initialQuery: string;
           <RecentSearches onPick={setQ} />
         </>
       ) : tab === 'catalog' ? (
-        <CatalogResults q={dq} />
+        isSpotifyLink(dq) ? (
+          <SpotifyLinkResult url={dq} />
+        ) : (
+          <CatalogResults q={dq} />
+        )
       ) : tab === 'files' ? (
         <ProviderResults q={dq} />
       ) : (
