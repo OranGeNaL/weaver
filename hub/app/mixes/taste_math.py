@@ -126,6 +126,7 @@ class V2Profile(Profile):
     explicit_negative_keys: set[str] = field(default_factory=set)
     favorite_states: dict[tuple[str, str], State] = field(default_factory=dict)
     geometry: GeometryProfile | None = None
+    geometry_reason: str | None = None
     limitations: tuple[str, ...] = ()
 
     @property

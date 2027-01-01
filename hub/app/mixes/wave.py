@@ -43,7 +43,7 @@ from app.db import session_scope
 from app.jobs.queue import enqueue, notify
 from app.library.owned import ACTIVE_STATUSES
 from app.matching.normalize import fingerprint
-from app.mixes import build, embedder, sources
+from app.mixes import build, embedder, embedding_jobs, sources, vector_store
 from app.mixes.resolve import catalog_track, library_track
 from app.mixes.taste import EARLY_SKIP_S, Profile, TasteTrack, artist_key, build_profile, skip_weight
 from app.mixes.taste_math import V2Profile, saturation
@@ -396,25 +396,33 @@ async def absorb(rt: Runtime, results: list[build.GenResult]) -> int:
 
 
 async def _sound(p: Profile, cands: list[build.Cand]) -> None:
-    """`sim` of new candidates (the embedder); the previews of the best ones without a vector are embedded for the
-    picks to come (nothing waits for them). The service down — no audio term."""
+    """`sim` of new candidates from the Postgres vector store; the best missing keys go to the Hub's
+    `embedding_backfill` queue (nothing waits for them). Unavailable store/embedder — no audio term."""
     if not cands or not embedder.configured():
         return
+    keys = [c.key for c in cands]
+    enqueued = False
     try:
-        async with embedder.EmbedderClient() as e:
-            sim = await e.similarity([c.key for c in cands], p.vector_profile())
-            for c in cands:
-                c.sim = sim.scores.get(c.key)
+        async with session_scope() as s:
+            if not await vector_store.store_available(s):
+                return
+            try:
+                sim = await vector_store.similarity_v1(s, keys, p.vector_profile())
+            except vector_store.SpaceUnavailable:
+                sim = embedder.Similarity(missing=set(keys))
+            missing = [k for k in sim.missing if k in set(keys)]
             todo = sorted(
-                (c for c in cands if c.key in sim.missing and c.track.source == "dz"),
+                (c for c in cands if c.key in set(missing)),
                 key=lambda c: -build.score(c, weights(), p),
             )[:EMBED_NEW]
-            urls = await asyncio.gather(*(build._preview(c.track) for c in todo))
-            items = [{"key": c.key, "url": u} for c, u in zip(todo, urls, strict=True) if u]
-            if items:
-                await e.embed(items)
+            job = await embedding_jobs.enqueue_keys(s, [c.key for c in todo])
+            enqueued = job is not None
+        if enqueued:
+            notify()
+        for c in cands:
+            c.sim = sim.scores.get(c.key)
     except embedder.EmbedderDown as e:
-        log.info("wave: embedder unavailable: %s", e)
+        log.info("wave: vector store unavailable: %s", e)
 
 
 async def _gather(sid: str, rt: Runtime, gens: list[tuple[str, build.Gen]], enough: Callable[[], bool]) -> None:
@@ -727,18 +735,6 @@ async def _vectors(rt: Runtime) -> dict[str, list[float]]:
         )
         for c in candidates:
             c.score = build.score(c, weights(), p)
-        if p.geometry:
-            todo = sorted((c for c in candidates if c.sim is None and c.track.source == "dz"), key=lambda c: -c.score)[
-                :EMBED_NEW
-            ]
-            urls = await asyncio.gather(*(build._preview(c.track) for c in todo))
-            items = [{"key": c.key, "url": url} for c, url in zip(todo, urls, strict=True) if url]
-            if items:
-                try:
-                    async with embedder.EmbedderClient() as client:
-                        await client.embed(items)
-                except embedder.EmbedderDown:
-                    pass
         return rt.vectors
     if not embedder.configured() or not (st.pos or st.neg):
         return rt.vectors
@@ -750,11 +746,22 @@ async def _vectors(rt: Runtime) -> dict[str, list[float]]:
         if k not in rt.vectors and rt.asked.get(k, 0) < now - ASK_AGAIN_S
     ]
     if keys:
+        enqueued = False
         try:
-            async with embedder.EmbedderClient() as e:
-                rt.vectors.update(await e.vectors(keys))
+            async with session_scope() as s:
+                if await vector_store.store_available(s):
+                    try:
+                        got = await vector_store.vectors_v1(s, keys)
+                    except vector_store.SpaceUnavailable:
+                        got = {}
+                    rt.vectors.update(got)
+                    missing = [k for k in keys if k not in got][:EMBED_NEW]
+                    if missing:
+                        enqueued = await embedding_jobs.enqueue_keys(s, missing) is not None
         except embedder.EmbedderDown as e:
             log.info("wave: no vectors: %s", e)
+        if enqueued:
+            notify()
         for k in keys:
             rt.asked[k] = now
     return rt.vectors

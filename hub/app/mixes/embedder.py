@@ -133,6 +133,15 @@ class Similarity:
     missing: set[str] = field(default_factory=set)
 
 
+@dataclass
+class EmbedVectors:
+    """Stateless compute response: `POST /embed/vector` returns vectors and per-key errors."""
+
+    model: str
+    vectors: dict[str, list[float]] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
+
+
 TGeometry = TypeVar("TGeometry", GeometryProfile, GeometrySimilarity, CenteredVectors, GeometryProjection)
 
 
@@ -167,8 +176,38 @@ class EmbedderClient:
         except (httpx.HTTPError, ValueError) as e:
             raise EmbedderDown(f"/healthz: {e!r}") from e
 
+    async def embed_vectors(self, items: list[dict[str, str]]) -> EmbedVectors:
+        """Stateless audio/URL -> vector compute (embedding vectors live in the Hub's Postgres now).
+
+        Contract: `POST /embed/vector` accepts `{"items": [{key, url|path}]}` and returns
+        `{"model": str, "vectors": {key: [float]}, "errors": {key: str}}` (keys absent from `vectors` are missing).
+        The old queue-based `POST /embed` is deprecated and not used by the Hub.
+        """
+        model = ""
+        vectors: dict[str, list[float]] = {}
+        errors: dict[str, str] = {}
+        for i in range(0, len(items), MAX_ITEMS):
+            body = await self._post("/embed/vector", {"items": items[i : i + MAX_ITEMS]})
+            model = str(body.get("model") or model)
+            parsed = body.get("vectors")
+            if isinstance(parsed, dict):
+                for key, values in parsed.items():
+                    vectors[str(key)] = [float(x) for x in values]
+            else:
+                for row in body.get("results") or []:
+                    if isinstance(row, dict) and row.get("key") and row.get("vector") is not None:
+                        vectors[str(row["key"])] = [float(x) for x in row["vector"]]
+            raw_errors = body.get("errors")
+            if isinstance(raw_errors, dict):
+                errors.update({str(k): str(v) for k, v in raw_errors.items()})
+            elif isinstance(raw_errors, list):
+                for row in raw_errors:
+                    if isinstance(row, dict) and row.get("key"):
+                        errors[str(row["key"])] = str(row.get("error") or "")
+        return EmbedVectors(model=model, vectors=vectors, errors=errors)
+
     async def embed(self, items: list[dict[str, str]]) -> int:
-        """`[{key, url|path}]` into the service's queue (known ones are skipped there). Returns how many were queued."""
+        """Deprecated queue enqueue (`POST /embed`); kept only for the transition tests/old services."""
         queued = 0
         for i in range(0, len(items), MAX_ITEMS):
             body = await self._post("/embed", {"items": items[i : i + MAX_ITEMS]})

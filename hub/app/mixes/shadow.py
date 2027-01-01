@@ -120,21 +120,18 @@ async def sound_diff(
     positive, negative = source_weights(v2)
     weights = dict(list(baseline.vector_profile().items())[:5000])
     try:
-        async with embedder.EmbedderClient() as client:
-            data = await asyncio.wait_for(
-                client._post(
-                    "/v2/shadow",
-                    {
-                        "candidates": [c.key for c in candidates],
-                        "include_vectors": bool(mode and report.get("pool_complete")),
-                        "baseline": [{"key": k, "weight": w} for k, w in weights.items()],
-                        "positives": [{"key": k, "weight": w} for k, w in positive.items()],
-                        "negatives": negative,
-                    },
-                ),
-                timeout=5,
-            )
-        sound = embedder.ShadowSound.model_validate(data)
+        from app.mixes.embedding_jobs import shadow_sound
+
+        sound = await asyncio.wait_for(
+            shadow_sound(
+                candidates=[c.key for c in candidates],
+                baseline=weights,
+                positives=positive,
+                negatives=negative,
+                include_vectors=bool(mode and report.get("pool_complete")),
+            ),
+            timeout=5,
+        )
         keys = {c.key for c in candidates}
         for model in ("v1", "v2"):
             values = getattr(sound, model)
@@ -177,7 +174,7 @@ async def sound_diff(
             "rankings": {model: rows[:20] for model, rows in ranked.items()},
             "diff": {"added": sorted(b - a), "removed": sorted(a - b), "overlap": len(a & b)},
         }
-    except (TimeoutError, embedder.EmbedderDown, ValueError):
+    except (TimeoutError, embedder.EmbedderDown, ValueError, RuntimeError):
         report["sound_status"] = "unavailable"
 
 

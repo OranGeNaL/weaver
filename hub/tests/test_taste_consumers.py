@@ -1,10 +1,8 @@
 """V2 consumer math and geometry operations: pure state/HTTP mocks, no external services."""
 
-import json
 from collections import Counter
 from datetime import timedelta
 
-import httpx
 import pytest
 
 from app.config import get_settings
@@ -12,7 +10,7 @@ from app.mixes import build, embedder, taste_select, wave
 from app.mixes.taste import Profile, TasteTrack, artist_key
 from app.mixes.taste_math import V2Profile, saturation
 from app.models import PlayEvent
-from tests.test_embedder_geometry import DIAGNOSTICS, SPACE, profile_body
+from tests.test_embedder_geometry import DIAGNOSTICS, profile_body
 from tests.test_mix_build import NOW, cand, profile, tr
 
 
@@ -21,6 +19,15 @@ def fresh_settings():
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def db(hub_env, db_url: str):
+    from app.db import dispose, init_engine
+
+    init_engine(db_url)
+    yield
+    await dispose()
 
 
 def vp(*tracks, maturity: float = 1):
@@ -174,75 +181,83 @@ async def test_saved_album_and_own_artist_can_seed_without_fabricated_track_scor
 
 
 @pytest.mark.parametrize("fail_twice", [False, True], ids=["refresh", "bounded_fallback"])
-async def test_stale_space_discards_partial_similarity_and_all_old_vectors(monkeypatch, respx_mock, fail_twice):
+async def test_stale_space_discards_partial_similarity_and_all_old_vectors(db, monkeypatch, fail_twice):
+    from app.mixes import vector_store
+
     monkeypatch.setenv("EMBEDDER_URL", "http://embedder.test")
     get_settings.cache_clear()
     p, c = vp(seed_track(1)), cand(2)
-    profiles = respx_mock.post("http://embedder.test/v2/profile").mock(
-        side_effect=[
-            httpx.Response(200, json={**profile_body(), "space_id": "old"}),
-            httpx.Response(200, json={**profile_body(), "space_id": "new"}),
-        ]
-    )
+    calls = {"profile": 0, "vectors": 0}
 
-    def similarity(request):
-        space = json.loads(request.content)["space_id"]
-        return httpx.Response(
-            200,
-            json={
-                **SPACE,
-                "space_id": space,
-                "results": [
-                    {
-                        "key": c.key,
-                        "pos": 0.9 if space == "old" else 0.2,
-                        "neg": 0,
-                        "score": 0.9 if space == "old" else 0.2,
-                    }
-                ],
-                "missing": [],
-                "diagnostics": DIAGNOSTICS,
-            },
+    async def available(_s):
+        return True
+
+    async def profile(s, positives, negatives, **kw):
+        calls["profile"] += 1
+        return embedder.GeometryProfile(**{**profile_body(), "space_id": "old" if calls["profile"] == 1 else "new"})
+
+    async def similarity(s, candidates, prof, **kw):
+        score = 0.9 if prof.space_id == "old" else 0.2
+        return embedder.GeometrySimilarity(
+            model=prof.model,
+            space_id=prof.space_id,
+            dim=prof.dim,
+            results=[embedder.GeometryScore(key=c.key, pos=score, neg=0, score=score)],
+            missing=[],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
         )
 
-    respx_mock.post("http://embedder.test/v2/similarity").mock(side_effect=similarity)
-    response = httpx.Response(409, json={"detail": {"code": "stale_space", "space_id": "new"}})
-    vectors = respx_mock.post("http://embedder.test/v2/vectors").mock(
-        side_effect=[
-            response,
-            response
-            if fail_twice
-            else httpx.Response(
-                200,
-                json={
-                    **SPACE,
-                    "space_id": "new",
-                    "vectors": {c.key: [0, 1]},
-                    "missing": [],
-                    "diagnostics": DIAGNOSTICS,
-                },
-            ),
-        ]
-    )
+    async def vectors(s, keys, prof, **kw):
+        calls["vectors"] += 1
+        if fail_twice or calls["vectors"] == 1:
+            raise embedder.EmbedderSpaceExpired("stale")
+        return embedder.CenteredVectors(
+            model=prof.model,
+            space_id=prof.space_id,
+            dim=prof.dim,
+            vectors={c.key: [0, 1]},
+            missing=[],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
+        )
+
+    monkeypatch.setattr(vector_store, "store_available", available)
+    monkeypatch.setattr(vector_store, "profile_v2", profile)
+    monkeypatch.setattr(vector_store, "similarity_v2", similarity)
+    monkeypatch.setattr(vector_store, "vectors_v2", vectors)
     result = await taste_select.geometry_scores(p, [c])
-    assert profiles.call_count == vectors.call_count == 2
+    assert calls["profile"] == calls["vectors"] == 2
     assert result == ({} if fail_twice else {c.key: [0, 1]})
     assert c.sim == (None if fail_twice else 0.2)
     assert (p.geometry.space_id if p.geometry else None) == (None if fail_twice else "new")
 
 
-async def test_old_embedder_or_down_drops_sound_without_raw_fallback(monkeypatch, respx_mock):
+async def test_old_embedder_or_down_drops_sound_without_raw_fallback(db, monkeypatch):
+    from app.mixes import vector_store
+
     monkeypatch.setenv("EMBEDDER_URL", "http://embedder.test")
     get_settings.cache_clear()
-    route = respx_mock.post("http://embedder.test/v2/profile").respond(404)
+    calls = {"n": 0}
+
+    async def available(_s):
+        return True
+
+    async def unavailable(_s, _p, _n, **_kw):
+        calls["n"] += 1
+        raise vector_store.VectorStoreUnavailable("pgvector недоступен")
+
+    monkeypatch.setattr(vector_store, "store_available", available)
+    monkeypatch.setattr(vector_store, "profile_v2", unavailable)
     c = cand(1)
     c.sim = 1
     p = vp(seed_track(1))
     assert await taste_select.geometry_scores(p, [c]) == {}
-    assert c.sim is None and p.geometry is None and route.call_count == 1
+    assert c.sim is None and p.geometry is None and p.geometry_reason == "pgvector_unavailable"
+    assert calls["n"] == 1
 
 
-async def test_wave_rebuilds_session_coordinates_and_drops_cached_raw_vectors(monkeypatch, respx_mock):
+async def test_wave_rebuilds_session_coordinates_and_drops_cached_raw_vectors(db, monkeypatch):
+    from app.mixes import vector_store
+
     monkeypatch.setenv("EMBEDDER_URL", "http://embedder.test")
     get_settings.cache_clear()
     p, candidate = vp(seed_track(1)), cand(2)
@@ -254,29 +269,41 @@ async def test_wave_rebuilds_session_coordinates_and_drops_cached_raw_vectors(mo
         vectors={"old-only": [1, 0], candidate.key: [1, 0]},
     )
     rt.state.pool[candidate.track.ref] = candidate
-    respx_mock.post("http://embedder.test/v2/profile").respond(json={**profile_body(), "space_id": "changed"})
-    respx_mock.post("http://embedder.test/v2/similarity").respond(
-        json={
-            **SPACE,
-            "space_id": "changed",
-            "results": [{"key": candidate.key, "pos": 0.5, "neg": 0, "score": 0.5}],
-            "missing": [],
-            "diagnostics": DIAGNOSTICS,
-        }
-    )
-    respx_mock.post("http://embedder.test/v2/vectors").respond(
-        json={
-            **SPACE,
-            "space_id": "changed",
-            "vectors": {candidate.key: [0, 1], "dz:1": [0, 1]},
-            "missing": [],
-            "diagnostics": DIAGNOSTICS,
-        }
-    )
-    vectors = await wave._vectors(rt)
-    assert "old-only" not in vectors and vectors[candidate.key] == [0, 1]
+
+    async def available(_s):
+        return True
+
+    async def profile(_s, _p, _n, **_kw):
+        return embedder.GeometryProfile(**{**profile_body(), "space_id": "changed"})
+
+    async def similarity(_s, _candidates, prof, **_kw):
+        return embedder.GeometrySimilarity(
+            model=prof.model,
+            space_id=prof.space_id,
+            dim=prof.dim,
+            results=[embedder.GeometryScore(key=candidate.key, pos=0.5, neg=0, score=0.5)],
+            missing=[],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
+        )
+
+    async def vectors(_s, _keys, prof, **_kw):
+        return embedder.CenteredVectors(
+            model=prof.model,
+            space_id=prof.space_id,
+            dim=prof.dim,
+            vectors={candidate.key: [0, 1], "dz:1": [0, 1]},
+            missing=[],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
+        )
+
+    monkeypatch.setattr(vector_store, "store_available", available)
+    monkeypatch.setattr(vector_store, "profile_v2", profile)
+    monkeypatch.setattr(vector_store, "similarity_v2", similarity)
+    monkeypatch.setattr(vector_store, "vectors_v2", vectors)
+    got = await wave._vectors(rt)
+    assert "old-only" not in got and got[candidate.key] == [0, 1]
     assert rt.state.space == {"model": "fake", "space_id": "changed", "dim": 2}
-    assert wave._weighted_center(rt.state.positive_weights, vectors) == [0, 1]
+    assert wave._weighted_center(rt.state.positive_weights, got) == [0, 1]
 
 
 async def test_v2_session_weights_like_unlike_late_skip_and_restart_idempotence(monkeypatch):

@@ -153,6 +153,8 @@ class MixesCfg(BaseModel):
     max_duration_s: int = 600
     taste_model: Literal["v1", "v2"] = "v1"
     taste_shadow: bool = False
+    # bump only for an incompatible change of the centered geometry of vectors (embedding_spaces.geometry_version)
+    geometry_version: int = 1
     # generator weights in the score (`app.mixes.build`)
     weights: dict[str, float] = {
         "favorites": 1.0,
@@ -250,6 +252,9 @@ class Settings(BaseSettings):
     # without the audio term
     embedder_url: str = "http://embedder:8090"
     embedder_token: str = ""
+    # the model name producing the vectors: identity of an embedding space with `mixes.geometry_version`
+    # (never changes for one model; a new repo name creates a separate space)
+    embedder_model: str = Field(default="OpenMuQ/MuQ-MuLan-large", validation_alias="EMBEDDER_MODEL_REPO")
     # how long a mix build waits for the embedder to embed new candidates, and how often it asks (tests set 0)
     mix_embed_wait_s: float = 180
     mix_poll_s: float = 5

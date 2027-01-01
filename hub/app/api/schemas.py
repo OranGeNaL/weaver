@@ -1417,7 +1417,9 @@ class InsightsMapMissing(BaseModel):
 
 class InsightsMapOut(BaseModel):
     available: bool
-    reason: str | None = None  # model_v1 / embedder_off / embedder_down / embedder_timeout / embedder_stale_space
+    reason: str | None = (
+        None  # model_v1 / embedder_off / embedder_down / embedder_timeout / embedder_stale_space / pgvector_unavailable
+    )
     space_id: str | None = None
     basis: Literal["global", "user"]
     explained: list[float]  # share of the variance of the two axes

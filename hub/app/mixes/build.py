@@ -31,8 +31,9 @@ from sqlalchemy import select
 from app.catalog.models import CatalogTrack, split_ref
 from app.config import get_settings
 from app.db import session_scope
+from app.jobs.queue import notify
 from app.matching.normalize import fingerprint, normalize_artist, split_version, version_kind
-from app.mixes import embedder, sources
+from app.mixes import embedder, embedding_jobs, sources, vector_store
 from app.mixes.resolve import resolve_hits
 from app.mixes.taste import Profile, TasteTrack, artist_key
 from app.mixes.taste_math import V2Profile
@@ -576,9 +577,9 @@ async def _preview(c: CatalogTrack) -> str | None:
 
 
 async def sound(p: Profile, cands: list[Cand], stats: dict[str, Any]) -> dict[str, list[float]]:
-    """`sim` of the candidates (the embedder: closeness to the taste by sound). New candidates and catalog songs of
-    the profile are embedded from their Deezer previews first; the build waits for them `mix_embed_wait_s`.
-    Returns the vectors of the candidates (for the order). The service down — no audio term."""
+    """`sim` of the candidates from the Postgres vector store (exact SQL similarity). Missing keys are queued in
+    `embedding_backfill`; the build waits for new candidates no longer than `mix_embed_wait_s`. No store/pgvector —
+    no audio term (`sim: null`)."""
     if isinstance(p, V2Profile):
         return await _sound_v2(p, cands, stats)
     if not embedder.configured():
@@ -587,37 +588,53 @@ async def sound(p: Profile, cands: list[Cand], stats: dict[str, Any]) -> dict[st
     st = get_settings()
     t0 = time.monotonic()
     profile = p.vector_profile()
+    candidate_keys = [c.key for c in cands]
+    waiting = {*candidate_keys, *(k for k in profile if not k.startswith("lib:"))}
+    sim = embedder.Similarity(missing=set(waiting))
+    enqueued = 0
     try:
-        async with embedder.EmbedderClient() as e:
-            await e.embed(await library_items())
-            keys = [c.key for c in cands]
-            sim = await e.similarity(keys, profile)
-            need = [k for k in profile if k in sim.missing and not k.startswith("lib:")]
-            todo = [c for c in cands if c.key in sim.missing and c.track is not None and c.track.source == "dz"]
-            by_key = {t.key: t for t in p.tracks.values()}
-            urls = await asyncio.gather(
-                *(_preview(c.track) for c in todo if c.track is not None),
-                *(_preview_optional(by_key[k].track) for k in need),
-            )
-            items = [{"key": c.key, "url": u} for c, u in zip(todo, urls[: len(todo)], strict=True) if u]
-            items += [{"key": k, "url": u} for k, u in zip(need, urls[len(todo) :], strict=True) if u]
-            if items:
-                await e.embed(items)
-                waiting = {x["key"] for x in items}
-                deadline = time.monotonic() + st.mix_embed_wait_s
-                while waiting & sim.missing and time.monotonic() < deadline:
-                    await asyncio.sleep(st.mix_poll_s)
-                    sim = await e.similarity(keys, profile)
-            for c in cands:
-                c.sim = sim.scores.get(c.key)
-            vectors = await e.vectors(keys)
+        async with session_scope() as s:
+            if not await vector_store.store_available(s):
+                stats["embedder"] = "pgvector_unavailable"
+                return {}
+            try:
+                sim = await vector_store.similarity_v1(s, candidate_keys, profile)
+            except vector_store.SpaceUnavailable:
+                job = await embedding_jobs.enqueue_keys(s, list(waiting))
+                enqueued += len((job.payload_json or {}).get("keys") or []) if job else 0
+                sim = embedder.Similarity(missing=set(waiting))
+            except vector_store.VectorStoreUnavailable:
+                stats["embedder"] = "pgvector_unavailable"
+                return {}
+            else:
+                missing = list(sim.missing)
+                job = await embedding_jobs.enqueue_keys(s, missing)
+                enqueued += len((job.payload_json or {}).get("keys") or []) if job else 0
+        if enqueued:
+            notify()
+        deadline = time.monotonic() + st.mix_embed_wait_s
+        while waiting & sim.missing and time.monotonic() < deadline:
+            await asyncio.sleep(st.mix_poll_s if st.mix_poll_s > 0 else 0.02)
+            try:
+                async with session_scope() as s:
+                    sim = await vector_store.similarity_v1(s, candidate_keys, profile)
+            except vector_store.SpaceUnavailable:
+                continue
+            except embedder.EmbedderDown:
+                break
+            if not waiting & sim.missing:
+                break
+        async with session_scope() as s:
+            vectors = await vector_store.vectors_v1(s, candidate_keys)
+        for c in cands:
+            c.sim = sim.scores.get(c.key)
     except embedder.EmbedderDown as e:
-        log.warning("mix: embedder unavailable, no audio term: %s", e)
+        log.warning("mix: vector store unavailable, no audio term: %s", e)
         stats["embedder"] = f"down: {e}"[:300]
         return {}
     stats["embedder"] = {
         "scored": sum(c.sim is not None for c in cands),
-        "embedded": len(items),
+        "embedded": enqueued,
         "seconds": round(time.monotonic() - t0, 1),
     }
     return vectors
@@ -626,30 +643,23 @@ async def sound(p: Profile, cands: list[Cand], stats: dict[str, Any]) -> dict[st
 async def _sound_v2(p: V2Profile, cands: list[Cand], stats: dict[str, Any]) -> dict[str, list[float]]:
     from app.mixes.taste_select import facet_names, geometry_scores
 
-    if embedder.configured():
-        try:
-            async with embedder.EmbedderClient() as client:
-                await client.embed(await library_items())
-        except embedder.EmbedderDown:
-            pass
     vectors = await geometry_scores(p, cands)
     todo = [c for c in cands if c.sim is None and c.track.source == "dz"]
-    urls = await asyncio.gather(*(_preview(c.track) for c in todo)) if p.geometry else []
-    items = [{"key": c.key, "url": url} for c, url in zip(todo, urls, strict=False) if url]
-    if items:
-        try:
-            async with embedder.EmbedderClient() as client:
-                await client.embed(items)
-            settings = get_settings()
-            deadline = time.monotonic() + settings.mix_embed_wait_s
-            while time.monotonic() < deadline:
-                await asyncio.sleep(settings.mix_poll_s)
-                vectors = await geometry_scores(p, cands)
-                if all(c.sim is not None for c in todo):
-                    break
-        except embedder.EmbedderDown:
-            pass
-    stats["embedder"] = {"space_id": p.geometry.space_id, "model": p.geometry.model} if p.geometry else "down/off"
+    if embedder.configured() and todo and p.geometry_reason not in ("off", "pgvector_unavailable"):
+        settings = get_settings()
+        deadline = time.monotonic() + settings.mix_embed_wait_s
+        while todo and time.monotonic() < deadline and (p.geometry is not None or p.geometry_reason == "stale_space"):
+            await asyncio.sleep(settings.mix_poll_s if settings.mix_poll_s > 0 else 0.02)
+            vectors = await geometry_scores(p, cands)
+            todo = [c for c in cands if c.sim is None and c.track.source == "dz"]
+            if all(c.sim is not None for c in todo):
+                break
+    if p.geometry:
+        stats["embedder"] = {"space_id": p.geometry.space_id, "model": p.geometry.model}
+    elif p.geometry_reason in ("off", "pgvector_unavailable", "stale_space"):
+        stats["embedder"] = p.geometry_reason
+    else:
+        stats["embedder"] = "down/off"
     stats["facets"], stats["maturity"] = facet_names(p), p.maturity
     return vectors
 

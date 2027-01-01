@@ -25,6 +25,7 @@ def _import_handlers() -> None:
     import app.imports.core
     import app.jobs.downloads
     import app.mixes.core
+    import app.mixes.embedding_jobs
 
     try:
         import app.ai.pipeline  # noqa: F401

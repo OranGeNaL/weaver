@@ -1,5 +1,5 @@
 """The taste map for the admin (INSIGHTS.md 8.2): the user's songs, the songs of a mix and of a wave session in the
-sound space (MuQ-MuLan), flattened by the embedder (`/v2/project`: no model load, no embedding). Two layouts: the
+sound space (MuQ-MuLan) from the Hub vector store (centered geometry, PCA projection). Two layouts: the
 PCA coordinates `x, y` and the «Грани» layout `fx, fy` that the Hub draws from the cosines to the facets."""
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.db import session_scope
 from app.insights import launches, names
 from app.insights.taste_view import admin_profile, disliked_track, facet_index, facets
-from app.mixes import embedder
+from app.mixes import embedder, vector_store
 from app.mixes.build import GENERATOR_TITLES
 from app.mixes.taste import Profile, TasteTrack
 from app.mixes.taste_math import V2Profile
@@ -60,16 +61,20 @@ async def project(
     is rebuilt once (`/v2/profile`), then the answer is (None, reason)."""
     for attempt in range(2):
         if p.geometry is None:
-            return None, "down"
+            return None, p.geometry_reason or "down"
         try:
-            async with embedder.EmbedderClient() as client:
+            async with session_scope() as s:
                 return await asyncio.wait_for(
-                    client.project_v2(keys, p.geometry, basis=basis, fit_keys=fit_keys), PROJECT_TIMEOUT_S
+                    vector_store.project_v2(s, keys, p.geometry, basis=basis, fit_keys=fit_keys), PROJECT_TIMEOUT_S
                 ), None
         except embedder.EmbedderSpaceExpired:
             if attempt:
                 return None, "stale_space"
             await prepare(p)
+        except vector_store.VectorStoreUnavailable:
+            return None, "pgvector_unavailable"
+        except vector_store.SpaceUnavailable:
+            return None, "stale_space"
         except embedder.EmbedderDown:
             return None, "down"
         except TimeoutError:
@@ -155,7 +160,13 @@ async def build(
         return {**out, "reason": "model_v1"}
     found, state = await facets(p)
     if found is None or p.geometry is None:
-        return {**out, "reason": f"embedder_{state}" if isinstance(state, str) else "embedder_down"}
+        if state == "pgvector_unavailable":
+            reason = "pgvector_unavailable"
+        elif isinstance(state, str):
+            reason = f"embedder_{state}"
+        else:
+            reason = "embedder_down"
+        return {**out, "reason": reason}
 
     chosen, truncated = _profile_keys(p, limit)
     seeds = {t.key for t in p.seeds(min(8, max(0, get_settings().cfg.mixes.seeds)))}
@@ -210,7 +221,8 @@ async def build(
     own = basis == "user" and bool(fit)  # nothing to fit the personal axes on: the global ones
     result, reason = await project(p, keys, basis="keys" if own else "global", fit_keys=fit if own else None)
     if result is None:
-        return {**out, "reason": f"embedder_{reason}"}
+        state_reason = reason if reason == "pgvector_unavailable" else f"embedder_{reason}"
+        return {**out, "reason": state_reason}
 
     found = facet_names(p)  # the profile may have been rebuilt after an expired space
     pairs, known = [], {}

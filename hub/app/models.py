@@ -18,16 +18,19 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Text,
     UniqueConstraint,
+    cast,
     event,
     false,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import UserDefinedType
 
 
 def utcnow() -> datetime:
@@ -867,6 +870,65 @@ class InstanceSettingsHistory(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("now()")
     )
+
+
+class Vector(UserDefinedType):
+    """pgvector `vector` column: lists of floats in Python, text literals on the wire."""
+
+    cache_ok = True
+
+    def get_col_spec(self, **kw: Any) -> str:
+        return "vector"
+
+    def bind_processor(self, dialect):
+        def process(value):
+            if value is None or isinstance(value, str):
+                return value
+            return "[" + ",".join(repr(float(x)) for x in value) + "]"
+
+        return process
+
+    def bind_expression(self, bindvalue):
+        return cast(bindvalue, self)
+
+    def result_processor(self, dialect, coltype):
+        def process(value):
+            if value is None:
+                return None
+            if isinstance(value, str):
+                return [float(x) for x in value.strip("[]").split(",") if x.strip()]
+            return [float(x) for x in value]
+
+        return process
+
+
+class EmbeddingSpace(Base):
+    """A versioned sound-vector space: immutable identity (model, geometry_version), one active snapshot."""
+
+    __tablename__ = "embedding_spaces"
+    __table_args__ = (UniqueConstraint("model", "geometry_version", name="uq_embedding_spaces_model_geometry"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    model: Mapped[str] = mapped_column(String(256))
+    geometry_version: Mapped[int] = mapped_column(Integer)
+    snapshot_digest: Mapped[str | None] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Embedding(Base):
+    """One sound vector of a space: the embedder key (`lib:<uid>` or `dz:...`) -> vector."""
+
+    __tablename__ = "embeddings"
+    __table_args__ = (PrimaryKeyConstraint("space_id", "key", name="uq_embeddings_space_key"),)
+
+    space_id: Mapped[str] = mapped_column(ForeignKey("embedding_spaces.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    track_uid: Mapped[str | None] = mapped_column(String(36))
+    blob_sha256: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(256))
+    vector: Mapped[list[float]] = mapped_column(Vector())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 @event.listens_for(Album, "before_insert")

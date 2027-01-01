@@ -80,25 +80,27 @@ async def test_shadow_sound_uses_frozen_scores_and_preserves_missing(monkeypatch
     report = compare(snapshot, candidates, now=now, timezone="UTC", cfg=MixesCfg())
     calls = []
 
-    async def post(self, path, body):
-        calls.append(path)
-        return {
-            "model": "fake",
-            "space_id": "snapshot",
-            "dim": 2,
-            "v1": {"dz:1": 0.2, "dz:2": 0.5},
-            "v2": {"dz:1": 0.8},
-            "missing_v1": [],
-            "missing_v2": ["dz:2"],
-            "missing_baseline": [],
-            "missing_positive": [],
-            "missing_negative": [],
-        }
+    async def shadow_sound(**kwargs):
+        calls.append(kwargs)
+        return embedder.ShadowSound(
+            model="fake",
+            space_id="snapshot",
+            dim=2,
+            v1={"dz:1": 0.2, "dz:2": 0.5},
+            v2={"dz:1": 0.8},
+            missing_v1=[],
+            missing_v2=["dz:2"],
+            missing_baseline=[],
+            missing_positive=[],
+            missing_negative=[],
+        )
+
+    from app.mixes import embedding_jobs
 
     monkeypatch.setattr(embedder, "configured", lambda: True)
-    monkeypatch.setattr(embedder.EmbedderClient, "_post", post)
+    monkeypatch.setattr(embedding_jobs, "shadow_sound", shadow_sound)
     await sound_diff(report, snapshot, candidates, now=now, timezone="UTC")
-    assert calls == ["/v2/shadow"]
+    assert len(calls) == 1 and calls[0]["candidates"] == ["dz:1", "dz:2"]
     assert report["sound"]["space_id"] == "snapshot"
     assert report["sound"]["common_count"] == 1
     assert report["sound"]["missing_v2"] == ["dz:2"]
@@ -109,11 +111,13 @@ async def test_shadow_sound_old_service_keeps_profile_report(monkeypatch):
     from app.mixes import embedder
     from app.mixes.shadow import sound_diff
 
-    async def post(self, path, body):
-        raise embedder.EmbedderDown("old service")
+    async def shadow_sound(**_kw):
+        raise embedder.EmbedderDown("no vector store")
+
+    from app.mixes import embedding_jobs
 
     monkeypatch.setattr(embedder, "configured", lambda: True)
-    monkeypatch.setattr(embedder.EmbedderClient, "_post", post)
+    monkeypatch.setattr(embedding_jobs, "shadow_sound", shadow_sound)
     now = datetime(2026, 10, 27, 12, tzinfo=UTC)
     snapshot = TasteSnapshot(1)
     report = compare(snapshot, [], now=now, timezone="UTC", cfg=MixesCfg())

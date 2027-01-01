@@ -4,13 +4,10 @@ Generators are fakes here (their sources: test_mix_sources.py); the profile is m
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
-import httpx
 import pytest
-import respx
 
 from app.catalog.models import CatalogTrack
 from app.mixes import build as b
@@ -262,63 +259,63 @@ async def test_build_without_sound_and_ai(db) -> None:
     assert "yandex is down" in g["yandex_similar"]["error"] and built.stats["embedder"] == "off"
 
 
-async def test_build_with_sound(db, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter) -> None:
-    """New candidates are embedded from fresh Deezer previews; the build waits for their vectors and scores by them."""
+async def test_build_with_sound(db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """New candidates are scored by exact SQL similarity; keys without a vector are queued for backfill and the
+    build waits no longer than `mix_embed_wait_s`."""
     from app.config import get_settings
-    from app.services import svc
-    from tests.support import FakeDeezer
+    from app.mixes import embedder, embedding_jobs, vector_store
 
     monkeypatch.setenv("EMBEDDER_URL", EMBEDDER)
     monkeypatch.setenv("MIX_POLL_S", "0")
     get_settings.cache_clear()
-    monkeypatch.setattr(svc, "deezer", FakeDeezer())
     p = profile(known(1, "Свой", played_days_ago=20))
-    calls = {"similarity": 0}
+    calls = {"similarity": 0, "queued": []}
 
-    def similarity(request):
+    async def available(_s):
+        return True
+
+    async def similarity_v1(_s, candidates, _profile, **kw):
         calls["similarity"] += 1
-        body = json.loads(request.content)
         if calls["similarity"] == 1:
-            return httpx.Response(200, json={"model": "m", "results": [], "missing": body["candidates"]})
-        return httpx.Response(
-            200,
-            json={
-                "model": "m",
-                "missing": [],
-                "results": [
-                    {
-                        "key": k,
-                        "pos": 0,
-                        "neg": 0,
-                        "score": 0.9 if k == "dz:2002" else 0.0,
-                        "nearest": [],
-                        "nearest_neg": None,
-                    }
-                    for k in body["candidates"]
-                ],
-            },
-        )
+            return embedder.Similarity(missing=set(candidates))
+        return embedder.Similarity(scores={k: (0.9 if k == "dz:2002" else 0.0) for k in candidates})
 
-    embed = respx_mock.post(f"{EMBEDDER}/embed").respond(json={"queued": 1, "known": 0, "rejected": []})
-    respx_mock.post(f"{EMBEDDER}/similarity").mock(side_effect=similarity)
-    respx_mock.post(f"{EMBEDDER}/vectors").respond(json={"model": "m", "dim": 1, "vectors": {}, "missing": []})
+    async def vectors_v1(_s, keys, **kw):
+        return {k: [1.0, 0.0] for k in keys}
+
+    async def enqueue_keys(_s, keys, **kw):
+        calls["queued"].extend(keys)
+        from types import SimpleNamespace
+
+        return SimpleNamespace(payload_json={"keys": list(keys)})
+
+    monkeypatch.setattr(vector_store, "store_available", available)
+    monkeypatch.setattr(vector_store, "similarity_v1", similarity_v1)
+    monkeypatch.setattr(vector_store, "vectors_v1", vectors_v1)
+    monkeypatch.setattr(embedding_jobs, "enqueue_keys", enqueue_keys)
 
     built = await b.build(p, "discover", gens(ytm_radio=[tr(2001, "А"), tr(2002, "Б"), tr(2003, "В")]))
 
-    sent = [x for c in embed.calls for x in json.loads(c.request.content)["items"]]
-    assert {"key": "dz:2002", "url": "https://preview.test/p.mp3"} in sent
+    assert "dz:2002" in calls["queued"]
     assert calls["similarity"] == 2 and built.stats["embedder"]["scored"] == 3
     assert built.active[0].track.ref == "dz:2002" and built.active[0].sim == 0.9
 
 
-async def test_build_survives_the_embedder_down(
-    db, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
-) -> None:
+async def test_build_survives_the_vector_store_down(db, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.config import get_settings
+    from app.mixes import embedder, vector_store
 
     monkeypatch.setenv("EMBEDDER_URL", EMBEDDER)
     get_settings.cache_clear()
-    respx_mock.post(url__startswith=EMBEDDER).respond(503)
+
+    async def available(_s):
+        return True
+
+    async def down(*_a, **_kw):
+        raise embedder.EmbedderDown("down")
+
+    monkeypatch.setattr(vector_store, "store_available", available)
+    monkeypatch.setattr(vector_store, "similarity_v1", down)
 
     built = await b.build(profile(known(1)), "normal", gens(ytm_radio=[tr(2001), tr(2002)]))
 

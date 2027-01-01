@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import random
 from collections import Counter
@@ -10,9 +11,13 @@ from dataclasses import replace
 from datetime import UTC
 from zoneinfo import ZoneInfo
 
-from app.mixes import embedder
+from app.db import session_scope
+from app.jobs.queue import notify
+from app.mixes import embedder, embedding_jobs, vector_store
 from app.mixes.taste import TasteTrack, artist_key
 from app.mixes.taste_math import V2Profile
+
+log = logging.getLogger(__name__)
 
 
 def source_weights(p: V2Profile):
@@ -23,13 +28,35 @@ def source_weights(p: V2Profile):
 
 async def prepare(p: V2Profile) -> None:
     p.geometry = None
+    p.geometry_reason = None
     if not embedder.configured():
+        p.geometry_reason = "off"
         return
+    positive, negative = source_weights(p)
+    enqueued = False
     try:
-        async with embedder.EmbedderClient() as client:
-            p.geometry = await client.profile_v2(*source_weights(p))
-    except embedder.EmbedderDown:
-        pass
+        async with session_scope() as s:
+            if not await vector_store.store_available(s):
+                p.geometry_reason = "pgvector_unavailable"
+                return
+            try:
+                p.geometry = await vector_store.profile_v2(s, positive, negative)
+            except vector_store.SpaceUnavailable:
+                p.geometry_reason = "stale_space"
+                enqueued = await embedding_jobs.enqueue_keys(s, [*positive, *negative]) is not None or enqueued
+            except vector_store.VectorStoreUnavailable:
+                p.geometry_reason = "pgvector_unavailable"
+            else:
+                if p.geometry.missing:
+                    enqueued = (
+                        await embedding_jobs.enqueue_keys(s, p.geometry.missing, model=p.geometry.model) is not None
+                        or enqueued
+                    )
+    except Exception as exc:
+        log.info("prepare: geometry unavailable: %r", exc)
+        p.geometry_reason = p.geometry_reason or "down"
+    if enqueued:
+        notify()
 
 
 async def geometry_scores(p: V2Profile, candidates, extra_keys=()):
@@ -37,27 +64,60 @@ async def geometry_scores(p: V2Profile, candidates, extra_keys=()):
     for c in candidates:
         c.sim = None
     p.geometry = None
+    p.geometry_reason = None
     if not embedder.configured():
+        p.geometry_reason = "off"
         return {}
     positive, negative = source_weights(p)
     keys = list(dict.fromkeys([*(c.key for c in candidates), *extra_keys]))
-    for attempt in range(2):
-        try:
-            async with embedder.EmbedderClient() as client:
-                geometry = await client.profile_v2(positive, negative)
-                similarity = await client.similarity_v2([c.key for c in candidates], geometry)
-                vectors = await client.vectors_v2(keys, geometry)
-            # Publish only after every batch succeeds, never partial results from a stale space.
-            p.geometry = geometry
-            for c in candidates:
-                c.sim = similarity.scores.get(c.key)
-            return vectors.vectors
-        except embedder.EmbedderSpaceExpired:
-            if attempt:
-                break
-        except embedder.EmbedderDown:
-            break
-    return {}
+    enqueued = False
+    result: dict[str, list[float]] = {}
+    try:
+        async with session_scope() as s:
+            if not await vector_store.store_available(s):
+                p.geometry_reason = "pgvector_unavailable"
+                result = {}
+            else:
+                for attempt in range(2):
+                    try:
+                        geometry = await vector_store.profile_v2(s, positive, negative)
+                        similarity = await vector_store.similarity_v2(s, [c.key for c in candidates], geometry)
+                        vectors = await vector_store.vectors_v2(s, keys, geometry)
+                    except embedder.EmbedderSpaceExpired:
+                        if attempt:
+                            break
+                        continue
+                    except vector_store.SpaceUnavailable:
+                        p.geometry_reason = "stale_space"
+                        job = await embedding_jobs.enqueue_keys(s, [*positive, *negative, *(c.key for c in candidates)])
+                        enqueued = job is not None or enqueued
+                        break
+                    except vector_store.VectorStoreUnavailable:
+                        p.geometry_reason = "pgvector_unavailable"
+                        break
+                    except embedder.EmbedderDown:
+                        break
+                    # Publish only after every batch succeeds, never partial results from a stale space.
+                    p.geometry = geometry
+                    for c in candidates:
+                        c.sim = similarity.scores.get(c.key)
+                    result = vectors.vectors
+                    missing_keys = list(dict.fromkeys([*similarity.missing, *geometry.missing]))
+                    if missing_keys:
+                        job = await embedding_jobs.enqueue_keys(s, missing_keys, model=geometry.model)
+                        enqueued = job is not None or enqueued
+                    break
+    except Exception as exc:
+        log.info("geometry_scores: sound unavailable: %r", exc)
+        if p.geometry_reason is None:
+            p.geometry_reason = "down"
+        for c in candidates:
+            c.sim = None
+        p.geometry = None
+        result = {}
+    if enqueued:
+        notify()
+    return result
 
 
 def facet_names(p: V2Profile) -> list[dict]:

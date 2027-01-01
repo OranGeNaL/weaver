@@ -1,5 +1,5 @@
 """The taste profile as the admin sees it (INSIGHTS.md 7.2, 7.3, 7.6): the same code the mixes and the wave use
-(`load_snapshot` + `calculate_profile`), with the breakdown of every weight; no network but the embedder's facets."""
+(`load_snapshot` + `calculate_profile`), with the breakdown of every weight; no network."""
 
 from __future__ import annotations
 
@@ -45,8 +45,8 @@ async def admin_profile(
 
 
 async def facets(p: Profile) -> tuple[list[dict] | None, Any]:
-    """The facets of a v2 profile from the embedder (`/v2/profile` only: no model load, no embedding). Returns
-    (facets or None, the embedder state: "off", "down", "timeout" or {space_id, model})."""
+    """The facets of a v2 profile from the Hub vector store (`/v2/profile` semantics: no model load). Returns
+    (facets or None, state: "off", "down", "timeout", "stale_space", "pgvector_unavailable" or {space_id, model})."""
     if not isinstance(p, V2Profile):
         return None, "v1"
     if not embedder.configured():
@@ -59,7 +59,7 @@ async def facets(p: Profile) -> tuple[list[dict] | None, Any]:
         p.geometry = None
         return None, "timeout"
     if p.geometry is None:
-        return None, "down"
+        return None, p.geometry_reason or "down"
     return facet_names(p), {"space_id": p.geometry.space_id, "model": p.geometry.model}
 
 

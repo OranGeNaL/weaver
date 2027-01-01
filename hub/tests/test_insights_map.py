@@ -48,13 +48,68 @@ def project_reply(request: httpx.Request) -> httpx.Response:
     )
 
 
+class FakeStore:
+    """In-process stand-in for vector_store calls used by the taste map tests."""
+
+    def __init__(self) -> None:
+        self.profile_calls: list[dict] = []
+        self.project_calls: list[dict] = []
+        self.profile_handler = lambda positives, negatives: embedder.GeometryProfile(**profile_body())
+        self.project_handler = None
+
+    async def profile(self, _s, positives, negatives, **_kw):
+        self.profile_calls.append({"positives": dict(positives), "negatives": list(negatives)})
+        result = self.profile_handler(positives, negatives)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def project(self, _s, keys, profile, *, basis="global", fit_keys=None):
+        self.project_calls.append({"keys": list(keys), "basis": basis, "fit_keys": fit_keys})
+        result = (
+            self.project_handler(keys, profile, basis=basis, fit_keys=fit_keys)
+            if self.project_handler is not None
+            else None
+        )
+        if isinstance(result, Exception):
+            raise result
+        if result is not None:
+            return result
+        body_keys = list(dict.fromkeys(keys))
+        found = [k for k in body_keys if k in COS]
+        return embedder.GeometryProjection(
+            model=profile.model,
+            space_id=profile.space_id,
+            dim=profile.dim,
+            basis=basis,
+            explained=[0.4, 0.2],
+            points={k: XY[k] for k in found},
+            facets={"fa": [1.0, 0.0], "fb": [-1.0, 0.0]},
+            facet_cos={k: COS[k] for k in found},
+            missing=[k for k in body_keys if k not in COS],
+            diagnostics=embedder.GeometryDiagnostics(**DIAGNOSTICS),
+        )
+
+
 @pytest.fixture
-def embedder_up(hub, monkeypatch, respx_mock):  # noqa: F811
+def embedder_up(hub, monkeypatch):  # noqa: F811
+    from app.mixes import embedding_jobs, vector_store
+
     monkeypatch.setenv("EMBEDDER_URL", BASE)
     get_settings.cache_clear()
-    profile = respx_mock.post(f"{BASE}/v2/profile").respond(json=profile_body())
-    project = respx_mock.post(f"{BASE}/v2/project").mock(side_effect=project_reply)
-    return SimpleNamespace(profile=profile, project=project)
+    fake = FakeStore()
+
+    async def store_available(_s):
+        return True
+
+    async def enqueue_keys(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(vector_store, "store_available", store_available)
+    monkeypatch.setattr(vector_store, "profile_v2", fake.profile)
+    monkeypatch.setattr(vector_store, "project_v2", fake.project)
+    monkeypatch.setattr(embedding_jobs, "enqueue_keys", enqueue_keys)
+    return fake
 
 
 async def get_map(hub, **params):  # noqa: F811
@@ -93,8 +148,8 @@ async def test_map_layers_layout_and_missing(hub, embedder_up):  # noqa: F811
     assert a["layers"] == ["profile", "mix", "wave"] and a["facet_cos"] == [-0.2, -0.1]
     assert (a["fx"], a["fy"]) == (0, 0) and a["artist"] == "Ария" and a["negative"] is True and a["s"] < 0
     assert body["missing"] == [{"key": "dz:lost", "artist": "Нет", "title": "Без звука", "layers": ["wave"]}]
-    sent = json.loads(embedder_up.project.calls.last.request.content)
-    assert sent["basis"] == "global" and "fit_keys" not in sent and [f["id"] for f in sent["facets"]] == ["fa", "fb"]
+    assert embedder_up.project_calls[-1]["basis"] == "global"
+    assert embedder_up.project_calls[-1]["fit_keys"] is None
 
 
 async def test_map_personal_basis_fits_on_the_profile_and_picks_the_requested_lists(hub, embedder_up):  # noqa: F811
@@ -103,8 +158,8 @@ async def test_map_personal_basis_fits_on_the_profile_and_picks_the_requested_li
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["available"] and body["basis"] == "user"
-    sent = json.loads(embedder_up.project.calls.last.request.content)
-    assert sent["basis"] == "keys" and "lib:uK" in sent["fit_keys"]
+    call = embedder_up.project_calls[-1]
+    assert call["basis"] == "keys" and "lib:uK" in (call["fit_keys"] or [])
 
 
 async def test_map_limit_truncates_the_profile_layer(hub, embedder_up):  # noqa: F811
@@ -124,29 +179,57 @@ async def test_map_is_unavailable_without_the_embedder_or_on_v1(hub):  # noqa: F
     assert (await get_map(hub, model="v1")).json()["reason"] == "model_v1"
 
 
-@pytest.mark.parametrize("status", [404, 503])
-async def test_map_is_unavailable_when_the_projection_fails(hub, embedder_up, status):  # noqa: F811
+async def test_map_reports_pgvector_unavailable(hub, monkeypatch):  # noqa: F811
+    from app import config
+    from app.mixes import vector_store
+
     await listeners(hub["ids"])
-    embedder_up.project.mock(return_value=httpx.Response(status))
+    monkeypatch.setenv("EMBEDDER_URL", BASE)
+    config.get_settings.cache_clear()
+
+    async def unavailable(_s):
+        return False
+
+    monkeypatch.setattr(vector_store, "store_available", unavailable)
     body = (await get_map(hub)).json()
-    assert body["available"] is False and body["reason"] == "embedder_down" and body["points"] == []
+    assert body["available"] is False and body["reason"] == "pgvector_unavailable" and body["points"] == []
+
+
+@pytest.mark.parametrize("error", ["down", "expired"], ids=["down", "stale"])
+async def test_map_is_unavailable_when_the_projection_fails(hub, embedder_up, error):  # noqa: F811
+    await listeners(hub["ids"])
+    if error == "down":
+        embedder_up.project_handler = lambda *_a, **_kw: embedder.EmbedderDown("down")
+    else:
+        embedder_up.project_handler = lambda keys, profile, **_kw: _stale_run(profile)
+    body = (await get_map(hub)).json()
+    expected = "embedder_down" if error == "down" else "embedder_stale_space"
+    assert body["available"] is False and body["reason"] == expected and body["points"] == []
+
+
+def _stale_run(_profile):
+    return embedder.EmbedderSpaceExpired("stale")
 
 
 async def test_map_retries_once_with_a_new_profile_after_a_stale_space(hub, embedder_up):  # noqa: F811
     await listeners(hub["ids"])
-    stale = httpx.Response(409, json={"detail": {"code": "stale_space", "space_id": "new"}})
-    embedder_up.profile.mock(
-        side_effect=[httpx.Response(200, json=profile_body("old")), httpx.Response(200, json=profile_body("new"))]
-    )
-    embedder_up.project.mock(side_effect=[stale, project_reply])
+    profiles = iter(["old", "new"])
+    embedder_up.profile_handler = lambda *_a: embedder.GeometryProfile(**profile_body(next(profiles)))
+    calls = {"n": 0}
+
+    def maybe_stale(keys, profile, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return embedder.EmbedderSpaceExpired("stale")
+        return None
+
+    embedder_up.project_handler = maybe_stale
     body = (await get_map(hub)).json()
     assert body["available"] and body["space_id"] == "new"
-    assert embedder_up.profile.call_count == 2 and embedder_up.project.call_count == 2
+    assert len(embedder_up.profile_calls) == 2 and calls["n"] == 2
     # twice stale: the map is unavailable, no third try
-    embedder_up.profile.mock(
-        side_effect=[httpx.Response(200, json=profile_body("a")), httpx.Response(200, json=profile_body("b"))]
-    )
-    embedder_up.project.mock(return_value=stale)
+    embedder_up.profile_handler = lambda *_a: embedder.GeometryProfile(**profile_body("a"))
+    embedder_up.project_handler = lambda *_a, **_kw: embedder.EmbedderSpaceExpired("stale")
     again = (await get_map(hub)).json()
     assert again["available"] is False and again["reason"] == "embedder_stale_space"
 
@@ -167,8 +250,8 @@ async def test_track_breakdown_gets_facet_cos_from_the_projection(hub, embedder_
     r = await hub["admin"].get(f"/api/admin/users/{u}/taste/track", params={"key": "lib:uK"})
     assert r.status_code == 200, r.text
     assert r.json()["facet_cos"] == {"fa": 0.9, "fb": 0.1}
-    assert json.loads(embedder_up.project.calls.last.request.content)["keys"] == ["lib:uK"]
-    embedder_up.project.mock(return_value=httpx.Response(404))
+    assert embedder_up.project_calls[-1]["keys"] == ["lib:uK"]
+    embedder_up.project_handler = lambda *_a, **_kw: embedder.EmbedderDown("down")
     r = await hub["admin"].get(f"/api/admin/users/{u}/taste/track", params={"key": "lib:uK"})
     assert r.status_code == 200 and r.json()["facet_cos"] is None
 

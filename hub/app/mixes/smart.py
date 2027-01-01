@@ -34,8 +34,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.catalog.models import CatalogTrack, split_ref
 from app.config import get_settings
 from app.db import session_scope
+from app.jobs.queue import notify
 from app.matching.normalize import fingerprint
-from app.mixes import build, embedder, smart_order, wave
+from app.mixes import build, embedder, embedding_jobs, smart_order, vector_store, wave
 from app.mixes.resolve import library_track
 from app.mixes.taste import TasteTrack, artist_key, build_profile
 from app.mixes.taste_math import V2Profile
@@ -356,26 +357,32 @@ async def _sound(rt: SmartRuntime) -> None:
     if not keys:
         return
     try:
-        async with embedder.EmbedderClient() as e:
-            sim = await e.similarity(keys, rt.center)
-            rt.psim.update(sim.scores)
-            for k in keys:
-                rt.asked[f"p:{k}"] = now
-            by_key = {c.key: c for c in cands}
-            todo = sorted(
-                (
-                    by_key[k]
-                    for k in sim.missing
-                    if k in by_key and by_key[k].track.source == "dz" and f"e:{k}" not in rt.asked
-                ),
-                key=lambda c: -c.score,
-            )[: wave.EMBED_NEW]
-            urls = await asyncio.gather(*(build._preview(c.track) for c in todo))
-            items = [{"key": c.key, "url": u} for c, u in zip(todo, urls, strict=True) if u]
-            for c in todo:
-                rt.asked[f"e:{c.key}"] = now
-            if items:
-                await e.embed(items)
+        sim = embedder.Similarity(missing=set(keys))
+        enqueued = False
+        async with session_scope() as s:
+            if await vector_store.store_available(s):
+                try:
+                    sim = await vector_store.similarity_v1(s, keys, rt.center)
+                except vector_store.SpaceUnavailable:
+                    sim = embedder.Similarity(missing=set(keys))
+                by_key = {c.key: c for c in cands}
+                todo = sorted(
+                    (
+                        by_key[k]
+                        for k in sim.missing
+                        if k in by_key and by_key[k].track.source == "dz" and f"e:{k}" not in rt.asked
+                    ),
+                    key=lambda c: -c.score,
+                )[: wave.EMBED_NEW]
+                for c in todo:
+                    rt.asked[f"e:{c.key}"] = now
+                if todo:
+                    enqueued = await embedding_jobs.enqueue_keys(s, [c.key for c in todo]) is not None
+        if enqueued:
+            notify()
+        rt.psim.update(sim.scores)
+        for k in keys:
+            rt.asked[f"p:{k}"] = now
     except embedder.EmbedderDown as e:
         log.info("smart: no sound term: %s", e)
 
