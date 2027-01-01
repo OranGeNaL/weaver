@@ -173,6 +173,14 @@ async def run_daily() -> None:
     await smoke_test_providers()
 
 
+async def _run_daily_safely() -> None:
+    """Run daily maintenance so that an unexpected error never kills the scheduler task."""
+    try:
+        await run_daily()
+    except Exception:
+        log.exception("daily maintenance failed")
+
+
 async def scheduler_loop() -> None:
     """Runs `run_daily` at cfg.library.backup_hour local time every day."""
     hour = get_settings().cfg.library.backup_hour
@@ -182,4 +190,4 @@ async def scheduler_loop() -> None:
         if nxt <= now:
             nxt += timedelta(days=1)
         await asyncio.sleep((nxt - now).total_seconds())
-        await run_daily()
+        await _run_daily_safely()
