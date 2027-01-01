@@ -81,7 +81,7 @@ def test_parse_ffprobe_json() -> None:
                     "codec_name": "opus",
                     "sample_rate": "48000",
                     "channels": 2,
-                    "tags": {"TITLE": "x", "HOMEMUSIC_TRACK_ID": "abc"},
+                    "tags": {"TITLE": "x", "WEAVER_TRACK_ID": "abc"},
                 },
             ],
             "format": {"format_name": "ogg", "duration": "201.5", "bit_rate": "131072", "tags": {"encoder": "Lavf"}},
@@ -91,7 +91,7 @@ def test_parse_ffprobe_json() -> None:
     assert info.bitrate_kbps == 131
     assert info.codec == "opus" and info.sample_rate == 48000 and info.channels == 2
     assert info.format_name == "ogg"
-    assert info.tags == {"encoder": "Lavf", "title": "x", "homemusic_track_id": "abc"}
+    assert info.tags == {"encoder": "Lavf", "title": "x", "weaver_track_id": "abc"}
 
 
 def test_parse_ffprobe_json_errors() -> None:
@@ -172,7 +172,7 @@ async def test_probe_sees_our_tags(media: Path, tmp_path: Path) -> None:
         write_tags(p, TagData(title="Т", artist="А", track_uid=uid, explicit=True))
         info = await probe(p)
         assert info.tags.get("title") == "Т", ext
-        assert info.tags.get("homemusic_track_id") == uid, (ext, info.tags)
+        assert info.tags.get("weaver_track_id") == uid, (ext, info.tags)
 
 
 @needs_ff

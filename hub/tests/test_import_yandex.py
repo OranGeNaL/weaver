@@ -189,10 +189,10 @@ async def test_sign_in_by_code():
             },
         )
     )
-    got = await yandex.device_start("homemusic-1-1")
+    got = await yandex.device_start("weaver-1-1")
     assert got["user_code"] == "abcd1234"
     sent = dict(httpx.QueryParams(code.calls[0].request.content.decode()))
-    assert sent["client_id"] == yandex.CLIENT_ID and sent["device_id"] == "homemusic-1-1"
+    assert sent["client_id"] == yandex.CLIENT_ID and sent["device_id"] == "weaver-1-1"
 
     token = respx.post("https://oauth.yandex.ru/token")
     token.mock(return_value=httpx.Response(400, json={"error": "authorization_pending"}))

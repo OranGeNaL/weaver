@@ -263,7 +263,7 @@ async def test_soulseek_goes_first_for_library_downloads(env, tmp_path):
         assert item["uid"] and env["fake"].fetched == 0
         assert posted[0]["files"] == [{"filename": filename, "size": len(media)}] and len(posted) == 1
         # the file left slskd's folder: the library holds the only copy
-        assert not list((tmp_path / "homemusic").iterdir())
+        assert not list((tmp_path / "weaver").iterdir())
 
 
 async def test_download_skips_soulseek_while_it_is_offline(env, tmp_path):
@@ -324,7 +324,7 @@ async def test_download_import_scan_playlist_dedupe(env):
     from app.library.tagger import read_tags
 
     tags = read_tags(files[0])
-    assert tags["title"] == "Группа крови" and tags["album"] == "Группа крови" and tags["homemusic_track_id"]
+    assert tags["title"] == "Группа крови" and tags["album"] == "Группа крови" and tags["weaver_track_id"]
     assert tags["isrc"] == "RUA1D8800001"
 
     r = await c.get("/api/library/track-source", params={"uid": items[0]["uid"]})
@@ -643,7 +643,7 @@ async def test_refs_expand_skips_dead_ref(env):
 
 
 async def test_app_precache_of_a_track_is_no_listen(env, monkeypatch):
-    """The app loads the next tracks of its queue ahead (`X-HomeMusic-Prefetch`): an economy import doesn't download
+    """The app loads the next tracks of its queue ahead (`X-Weaver-Prefetch`): an economy import doesn't download
     them for it; a plain stream (and the app's `start` event, test_imports) is a listen."""
     import app.imports.core as imports
 
@@ -658,7 +658,7 @@ async def test_app_precache_of_a_track_is_no_listen(env, monkeypatch):
         return_value=httpx.Response(200, content=env["src"].read_bytes(), headers={"content-type": "audio/mpeg"})
     )
     url = (await c.get("/api/listen", params={"ref": "dz:100"})).json()["stream_url"]
-    assert (await c.get(url, headers={"X-HomeMusic-Prefetch": "1"})).status_code == 200
+    assert (await c.get(url, headers={"X-Weaver-Prefetch": "1"})).status_code == 200
     assert heard == []
     assert (await c.get(url)).status_code == 200
     assert heard == ["dz:100"]

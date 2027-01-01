@@ -35,7 +35,7 @@ async def db(db_url: str):
 @pytest.fixture
 async def mb(db):
     http = httpx.AsyncClient()
-    client = MusicBrainzClient(CatalogCfg(musicbrainz_user_agent="HomeMusicTest/1.0 (test)"), client=http)
+    client = MusicBrainzClient(CatalogCfg(musicbrainz_user_agent="WeaverTest/1.0 (test)"), client=http)
     yield client
     await http.aclose()
 
@@ -46,7 +46,7 @@ async def test_search_recordings_maps_and_caches(mb: MusicBrainzClient, respx_mo
     tracks = await mb.search_recordings("Кино", "Группа крови")
 
     req = route.calls[0].request
-    assert req.headers["User-Agent"] == "HomeMusicTest/1.0 (test)"
+    assert req.headers["User-Agent"] == "WeaverTest/1.0 (test)"
     assert req.url.params["fmt"] == "json" and req.url.params["limit"] == "5"
     assert req.url.params["query"] == 'recording:"Группа крови" AND artist:"Кино"'
 

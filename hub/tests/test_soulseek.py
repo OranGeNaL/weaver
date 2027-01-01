@@ -137,7 +137,7 @@ async def test_reuses_existing_transfer_and_rejects_forged_quality(tmp_path, mon
     batch, transfer_id = str(uuid4()), str(uuid4())
     transfer = {"id": transfer_id, "batchId": batch, "filename": FILENAME, "size": 4, "state": "InProgress"}
     calls = []
-    directory = tmp_path / "homemusic" / batch
+    directory = tmp_path / "weaver" / batch
     directory.mkdir(parents=True)
     (directory / "peer's sanitized name.flac").write_bytes(b"test")
 

@@ -249,7 +249,7 @@ async def test_s3_backend_smoke():
 
     b = S3Backend(
         endpoint=os.environ.get("S3_ENDPOINT", ""),
-        bucket=os.environ.get("S3_BUCKET", "homemusic"),
+        bucket=os.environ.get("S3_BUCKET", "weaver"),
         region=os.environ.get("S3_REGION", "us-east-1"),
         access_key=os.environ.get("S3_ACCESS_KEY", ""),
         secret_key=os.environ.get("S3_SECRET_KEY", ""),
@@ -320,7 +320,7 @@ async def test_s3_end_to_end_import_listen_cover_and_export(hub_env, db_url, mon
 
     monkeypatch.setenv("STORAGE_BACKEND", "s3")
     monkeypatch.setenv("S3_ENDPOINT", os.environ.get("S3_ENDPOINT", ""))
-    monkeypatch.setenv("S3_BUCKET", f"homemusic-test-{uuid.uuid4().hex[:8]}")
+    monkeypatch.setenv("S3_BUCKET", f"weaver-test-{uuid.uuid4().hex[:8]}")
     monkeypatch.setenv("S3_ACCESS_KEY", os.environ.get("S3_ACCESS_KEY", ""))
     monkeypatch.setenv("S3_SECRET_KEY", os.environ.get("S3_SECRET_KEY", ""))
     config.get_settings.cache_clear()

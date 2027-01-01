@@ -329,7 +329,7 @@ async def rows_for_space(s: AsyncSession, space_id: str) -> list[tuple[str, list
 def snapshot_digest(model: str, rows: Sequence[tuple[str, Sequence[float]]]) -> str:
     """Deterministic sha256 over sorted key lengths/keys and float32 vector payload lengths/bytes."""
     digest = hashlib.sha256()
-    digest.update(b"homemusic-embedding-snapshot-v1\0")
+    digest.update(b"weaver-embedding-snapshot-v1\0")
     digest.update(model.encode())
     for key, values in sorted(rows, key=lambda r: r[0]):
         kb = key.encode()

@@ -32,7 +32,7 @@ depends_on: str | Sequence[str] | None = None
 
 log = logging.getLogger("alembic.runtime.migration")
 
-_EXTENSION_MARKER = "homemusic:created-by-l2b9a5f7d1c6"
+_EXTENSION_MARKER = "weaver:created-by-l2b9a5f7d1c6"
 
 
 def _vector_ready() -> bool:

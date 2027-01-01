@@ -1,4 +1,4 @@
-"""HomeMusic Hub: FastAPI app (API + PWA static files) with in-process job workers on a Linux host."""
+"""Weaver Hub: FastAPI app (API + PWA static files) with in-process job workers on a Linux host."""
 
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def create_app() -> FastAPI:
     )
 
     app = FastAPI(
-        title="HomeMusic Hub",
+        title="Weaver Hub",
         version="0.1.0",
         lifespan=lifespan,
         docs_url="/api/docs",

@@ -223,7 +223,7 @@ class Artist(Base):
 
 
 class Album(Base):
-    """Album as the Hub manages it. `uid` is written into files as HOMEMUSIC_ALBUM_ID."""
+    """Album as the Hub manages it. `uid` is written into files as WEAVER_ALBUM_ID."""
 
     __tablename__ = "albums"
     __table_args__ = (
@@ -258,7 +258,7 @@ class Track(Base):
     __table_args__ = (Index("ix_tracks_fingerprint", "fingerprint"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    uid: Mapped[str] = mapped_column(String(36), unique=True)  # HOMEMUSIC_TRACK_ID
+    uid: Mapped[str] = mapped_column(String(36), unique=True)  # WEAVER_TRACK_ID
     album_id: Mapped[int | None] = mapped_column(ForeignKey("albums.id", ondelete="SET NULL"), index=True)
     path: Mapped[str | None] = mapped_column(String(1024), index=True)  # logical library path (display/export)
     blob_id: Mapped[int | None] = mapped_column(ForeignKey("blobs.id", ondelete="SET NULL"), index=True)

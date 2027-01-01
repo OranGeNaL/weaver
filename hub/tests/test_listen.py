@@ -503,7 +503,7 @@ async def test_full_song_replaces_a_cached_preview_with_the_download_fallback(en
     )
     response = await c.get("/api/listen/stream", params={"ref": "dz:100", "full": "1"}, headers={"Range": "bytes=0-"})
     assert response.status_code == 206, response.text
-    assert response.headers["X-HomeMusic-Listen-Kind"] == "full"
+    assert response.headers["X-Weaver-Listen-Kind"] == "full"
     assert response.content == AUDIO
     assert not any(call.request.url.host == "preview.test" for call in env["mock"].calls)
 
@@ -597,7 +597,7 @@ async def test_import_finishing_during_resolution_replaces_the_preview(env, monk
         release.set()
         response = await asyncio.wait_for(pending, 1)
     assert response.status_code == 200, response.text
-    assert response.headers["X-HomeMusic-Listen-Kind"] == "library"
+    assert response.headers["X-Weaver-Listen-Kind"] == "library"
     assert response.content == AUDIO
 
 

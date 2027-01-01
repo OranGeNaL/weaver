@@ -18,9 +18,9 @@ def client(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_historical_manifest_with_bom_and_legacy_download(client, tmp_path):
-    (tmp_path / "HomeMusic-1.0.0-2.apk").write_bytes(b"old")
+    (tmp_path / "Weaver-1.0.0-2.apk").write_bytes(b"old")
     (tmp_path / "latest.json").write_text(
-        json.dumps({"file": "HomeMusic-1.0.0-2.apk", "versionCode": 2}), encoding="utf-8-sig"
+        json.dumps({"file": "Weaver-1.0.0-2.apk", "versionCode": 2}), encoding="utf-8-sig"
     )
     async with client:
         response = await client.get("/app/latest.json")
@@ -52,7 +52,7 @@ async def test_immutable_artifacts_and_invalid_patch_are_filtered(client, tmp_pa
     (tmp_path / "latest.json").write_text(
         json.dumps(
             {
-                "file": "HomeMusic-1.0.1-3.apk",
+                "file": "Weaver-1.0.1-3.apk",
                 "versionCode": 3,
                 "size": len(apk),
                 "sha256": digest,
@@ -92,9 +92,9 @@ def _publish(tmp_path, *, patch_overrides=None, manifest_overrides=None, apk=b"n
         "format": "bsdiff40-v1",
         **(patch_overrides or {}),
     }
-    (tmp_path / "HomeMusic-1.0.1-3.apk").write_bytes(apk)
+    (tmp_path / "Weaver-1.0.1-3.apk").write_bytes(apk)
     manifest = {
-        "file": "HomeMusic-1.0.1-3.apk",
+        "file": "Weaver-1.0.1-3.apk",
         "versionCode": 3,
         "versionName": "1.0.1",
         "size": len(apk),

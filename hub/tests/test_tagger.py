@@ -179,8 +179,8 @@ def test_canonical_roundtrip() -> None:
     c = _to_canonical(t)
     assert c["ITUNESADVISORY"] == ["1"]
     assert c["ARTISTS"] == ["Кино", "Гость"]
-    assert c["HOMEMUSIC_ACQUIRED"] == ["2026-10-18T12:30:00"]
-    assert c["HOMEMUSIC_SOURCE_DATE"] == ["2019-05-01"]
+    assert c["WEAVER_ACQUIRED"] == ["2026-10-18T12:30:00"]
+    assert c["WEAVER_SOURCE_DATE"] == ["2019-05-01"]
     back = TagData(**_from_canonical(c))
     assert back == t
 
@@ -195,7 +195,7 @@ def test_from_canonical_foreign_values() -> None:
             "RELEASETYPE": ["Album"],
             "ARTIST": ["A", "B"],
             "DEEZER_TRACK_ID": ["abc"],
-            "HOMEMUSIC_ACQUIRED": ["junk"],
+            "WEAVER_ACQUIRED": ["junk"],
         }
     )
     assert v["track_no"] == 3 and v["track_total"] == 12 and v["disc_no"] == 2
@@ -222,7 +222,7 @@ def test_wav_roundtrip_without_ffmpeg(tmp_path: Path) -> None:
     write_tags(p, t)
     r = read_tags(p)
     assert r["title"] == t.title and r["artist"] == t.artist and r["artists"] == t.artists
-    assert r["homemusic_track_id"] == t.track_uid
+    assert r["weaver_track_id"] == t.track_uid
     assert r["explicit"] is True and r["has_cover"] is True
     assert r["duration_s"] == pytest.approx(1.0, abs=0.01)
     assert read_cover(p) == t.cover
@@ -256,7 +256,7 @@ def test_write_read_roundtrip(audio_file: Path) -> None:
     assert r["genre"] == "Rock" and r["isrc"] == "SUA018800001"
     assert r["explicit"] is True
     assert r["release_type"] == "album"
-    assert r["homemusic_track_id"] == t.track_uid and r["homemusic_album_id"] == t.album_uid
+    assert r["weaver_track_id"] == t.track_uid and r["weaver_album_id"] == t.album_uid
     assert r["source"] == "hitmoz" and r["source_url"] == t.source_url
     assert r["source_date"] == dt.date(2019, 5, 1)
     assert r["deezer_track_id"] == 123456 and r["deezer_album_id"] == 654321
@@ -274,7 +274,7 @@ def test_retag_from_scratch_drops_old_fields(audio_file: Path) -> None:
     r = read_tags(audio_file)
     assert r["title"] == "New" and r["artist"] == "Someone"
     assert r["explicit"] is False
-    assert r["album"] is None and r["genre"] is None and r["homemusic_track_id"] is None
+    assert r["album"] is None and r["genre"] is None and r["weaver_track_id"] is None
     assert r["has_cover"] is False and r["artists"] == []
     # ffmpeg's own encoder tags are gone too
     f = mutagen.File(audio_file)
@@ -292,7 +292,7 @@ def test_update_tags_keeps_rest(audio_file: Path) -> None:
     r = read_tags(audio_file)
     assert r["title"] == "Группа крови (Remastered)"
     assert r["genre"] is None
-    assert r["homemusic_track_id"] == t.track_uid and r["homemusic_album_id"] == t.album_uid
+    assert r["weaver_track_id"] == t.track_uid and r["weaver_album_id"] == t.album_uid
     assert r["artist"] == t.artist and r["track_no"] == 1 and r["explicit"] is True
     assert read_cover(audio_file) == new_cover
     assert written.track_uid == t.track_uid
@@ -323,7 +323,7 @@ def test_mp3_is_id3v24_utf8(audio_dir: Path, tmp_path: Path) -> None:
     assert tags.version[:2] == (2, 4)
     assert tags["TIT2"].encoding == 3
     assert str(tags["TRCK"]) == "1/11" and str(tags["TPOS"]) == "1/1"
-    assert tags["TXXX:HOMEMUSIC_TRACK_ID"].text == [t.track_uid]
+    assert tags["TXXX:WEAVER_TRACK_ID"].text == [t.track_uid]
     assert tags["TXXX:ITUNESADVISORY"].text == ["1"]
     assert tags["TXXX:MusicBrainz Album Type"].text == ["album"]
     assert tags["TXXX:ARTISTS"].text == ["Кино", "Гость"]
@@ -342,7 +342,7 @@ def test_m4a_atoms(audio_dir: Path, tmp_path: Path) -> None:
     assert isinstance(tags, MP4Tags)
     assert tags["©nam"] == ["Группа крови"] and tags["aART"] == ["Кино"]
     assert tags["trkn"] == [(1, 11)] and tags["rtng"] == [2]
-    assert bytes(tags["----:com.apple.iTunes:HOMEMUSIC_TRACK_ID"][0]).decode() == t.track_uid
+    assert bytes(tags["----:com.apple.iTunes:WEAVER_TRACK_ID"][0]).decode() == t.track_uid
     assert [bytes(v).decode() for v in tags["----:com.apple.iTunes:ARTISTS"]] == ["Кино", "Гость"]
     assert len(tags["covr"]) == 1
 
@@ -360,7 +360,7 @@ def test_vorbis_keys(audio_dir: Path, tmp_path: Path, ext: str) -> None:
     assert f.tags["ARTISTS"] == ["Кино", "Гость"]
     assert f.tags["TRACKNUMBER"] == ["1"] and f.tags["TRACKTOTAL"] == ["11"]
     assert f.tags["RELEASETYPE"] == ["album"] and f.tags["ITUNESADVISORY"] == ["1"]
-    assert f.tags["HOMEMUSIC_ALBUM_ID"] == [t.album_uid]
+    assert f.tags["WEAVER_ALBUM_ID"] == [t.album_uid]
     if ext == "flac":
         assert len(f.pictures) == 1 and f.pictures[0].type == 3 and f.pictures[0].width == 300
     else:

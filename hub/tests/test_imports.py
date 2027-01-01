@@ -337,7 +337,7 @@ async def test_economy_import_likes_and_playlists_in_order(env):
     assert await jobs("download_item") == []
 
     # listened to: downloaded now (the user's own work), quietly, ♥ by the download. The app's `start` of it
-    # counts (it may play the file from its precache, which asked the stream as `X-HomeMusic-Prefetch`)
+    # counts (it may play the file from its precache, which asked the stream as `X-Weaver-Prefetch`)
     r = await c.post(
         "/api/plays/events",
         json={

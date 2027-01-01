@@ -280,7 +280,7 @@ async def create(
     if method == "device":
         s.add(imp)
         await s.flush()
-        code = await yandex.device_start(f"homemusic-{user_id}-{imp.id}")
+        code = await yandex.device_start(f"weaver-{user_id}-{imp.id}")
         expires = utcnow() + timedelta(seconds=int(code.get("expires_in") or 300))
         imp.status = "auth"
         imp.auth_json = {

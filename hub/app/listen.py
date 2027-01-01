@@ -21,7 +21,7 @@ A provider's file found in the Files tab of the search is listened to the same w
 The stream of a picked file is served from its server copy (`_Copy`): the Hub downloads the whole file to its disk at
 its own speed and the player reads the copy as it grows, so a CDN that drops the connection midway (googlevideo does)
 is resumed by the Hub instead of reaching the player, and seeks and the next requests are served from disk. A copy for
-the track being played goes first: copies loaded ahead (the app's precache, `X-HomeMusic-Prefetch`) wait while one
+the track being played goes first: copies loaded ahead (the app's precache, `X-Weaver-Prefetch`) wait while one
 for a played track downloads.
 
 For a metered network the stream can be asked for the light variant (`quality="mobile"`, `app.light`): the Opus copy

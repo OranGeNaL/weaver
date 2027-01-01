@@ -33,7 +33,7 @@ WEAK_PASSWORDS = {
     "monkey",
     "dragon",
     "football",
-    "homemusic",
+    "weaver",
 }
 
 

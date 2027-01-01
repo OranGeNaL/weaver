@@ -471,7 +471,7 @@ def letters(env, monkeypatch):
     from app import config, mailer
 
     monkeypatch.setenv("SMTP_HOST", "smtp.test")
-    monkeypatch.setenv("SMTP_USER", "homemusic@mail.test")
+    monkeypatch.setenv("SMTP_USER", "weaver@mail.test")
     config.get_settings.cache_clear()
 
     class Sent(list):
@@ -508,7 +508,7 @@ async def test_register_by_email(env, letters):
         assert r.status_code == 200, r.text
         assert r.json() == {"resend_in": 60}
         letter = letters[-1]
-        assert letter["To"] == "anna.k@mail.test" and letter["From"] == "HomeMusic <homemusic@mail.test>"
+        assert letter["To"] == "anna.k@mail.test" and letter["From"] == "Weaver <weaver@mail.test>"
         code = code_of(letter)
         assert code in letter["Subject"]
         r = await c.post(

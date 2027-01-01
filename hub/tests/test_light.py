@@ -16,7 +16,7 @@ from app import light
 from tests.support import cand
 from tests.test_listen import AUDIO, env, search_files  # noqa: F401  (the fixture)
 
-VARIANT = "x-homemusic-variant"
+VARIANT = "x-weaver-variant"
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is needed")
 
 
@@ -112,7 +112,7 @@ async def test_light_song_is_served_as_it_is(env, fake_encoder):
 
 
 async def test_a_blob_backed_library_track_by_uid_answers_the_variant(env, fake_encoder):
-    """A `lib:<uid>` choice of a blob-backed track (served from the S3 hot-cache) also answers `X-HomeMusic-Variant` —
+    """A `lib:<uid>` choice of a blob-backed track (served from the S3 hot-cache) also answers `X-Weaver-Variant` —
     the library track the PWA names by uid (task 3.3)."""
     from app.db import session_scope
     from app.matching.normalize import fingerprint

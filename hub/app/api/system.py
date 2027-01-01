@@ -244,7 +244,7 @@ async def apk_file():
 
     data = _read_release()
     name = data.get("file", "")
-    if not isinstance(name, str) or not re.fullmatch(r"HomeMusic-\d+\.\d+\.\d+-\d+\.apk", name):
+    if not isinstance(name, str) or not re.fullmatch(r"Weaver-\d+\.\d+\.\d+-\d+\.apk", name):
         raise HTTPException(404, "Нет сборки приложения")
     root = _apk_dir().resolve()
     path = (root / name).resolve()

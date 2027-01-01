@@ -1,4 +1,4 @@
-"""What a matched import row does in HomeMusic: ♥ in the Hub, Hub playlists in the service's order, downloads.
+"""What a matched import row does in Weaver: ♥ in the Hub, Hub playlists in the service's order, downloads.
 
 - ♥: the Hub journals the import's liked songs itself (`sync_likes`), nearest to the service's order from the oldest
   like; a song that arrives later (a download) gets its ♥ then.

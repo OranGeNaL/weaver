@@ -27,7 +27,7 @@ def static_dirs(tmp_path, monkeypatch):
     (pwa / "index.html").write_text("<html><body>PWA INDEX</body></html>", encoding="utf-8")
     (pwa / "assets" / "app.js").write_text("console.log('pwa')", encoding="utf-8")
     (pwa / "sw.js").write_text("self.addEventListener('fetch', () => {})", encoding="utf-8")
-    (pwa / "manifest.webmanifest").write_text('{"name":"HomeMusic"}', encoding="utf-8")
+    (pwa / "manifest.webmanifest").write_text('{"name":"Weaver"}', encoding="utf-8")
 
     admin = tmp_path / "admin"
     (admin / "assets").mkdir(parents=True)
@@ -147,7 +147,7 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
             ext_marker = conn.execute(
                 sa.text("SELECT obj_description(oid, 'pg_extension') FROM pg_extension WHERE extname = 'vector'")
             ).scalar_one_or_none()
-        if ext_marker == "homemusic:created-by-l2b9a5f7d1c6":
+        if ext_marker == "weaver:created-by-l2b9a5f7d1c6":
             # an externally installed extension has no marker; downgrade must not drop it
             with engine.begin() as conn:
                 conn.execute(sa.text("COMMENT ON EXTENSION vector IS 'external-install'"))

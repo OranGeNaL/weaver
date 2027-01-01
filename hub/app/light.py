@@ -44,7 +44,7 @@ ENCODE_TIMEOUT_S = 300
 SUFFIX = ".opus"
 MEDIA_TYPE = "audio/ogg"
 
-# What a request is answered with (header `X-HomeMusic-Variant`)
+# What a request is answered with (header `X-Weaver-Variant`)
 LIGHT = "light"  # the Opus copy
 ORIGINAL = "original"  # the source as it is: it is light already (or the request was for the original)
 PENDING = "original-pending"  # the copy is not ready (or failed): the original, flagged so a client does not cache it

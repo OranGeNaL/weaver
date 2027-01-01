@@ -15,7 +15,7 @@ from app.db import sync_database_url
 log = logging.getLogger(__name__)
 
 KEEP_BACKUPS = 7
-SCRATCH_DB = "homemusic_restore_check"
+SCRATCH_DB = "weaver_restore_check"
 
 
 def libpq_url(url: str | None = None) -> str:

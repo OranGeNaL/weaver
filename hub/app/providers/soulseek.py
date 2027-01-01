@@ -273,7 +273,7 @@ class SoulseekProvider:
 
     def _completed(self, remote: RemoteFile, batch: str) -> Path | None:
         root = self.root.resolve()
-        directory = root / "homemusic" / batch
+        directory = root / "weaver" / batch
         if not directory.is_dir() or directory.resolve() != directory:
             return None
         # slskd sanitizes the basename and may rename it. Each batch contains exactly one requested file.
@@ -321,7 +321,7 @@ class SoulseekProvider:
                         "id": batch,
                         "username": remote.peer,
                         "files": [{"filename": remote.filename, "size": remote.size}],
-                        "options": {"destination": f"homemusic/{batch}"},
+                        "options": {"destination": f"weaver/{batch}"},
                     },
                 )
             except ProviderUnavailable:

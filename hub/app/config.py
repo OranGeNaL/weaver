@@ -102,7 +102,7 @@ class CatalogCfg(BaseModel):
     ttl_artist_s: int = 7 * 86400
     ttl_album_s: int = 7 * 86400
     ttl_search_s: int = 86400
-    musicbrainz_user_agent: str = "HomeMusic/0.1 (personal music server)"
+    musicbrainz_user_agent: str = "Weaver/0.1 (personal music server)"
 
 
 class JobsCfg(BaseModel):
@@ -284,7 +284,7 @@ class Settings(BaseSettings):
     storage_backend: Literal["fs", "s3"] = "s3"
     environment: Literal["development", "production"] = "development"
     s3_endpoint: str = ""  # e.g. http://rustfs:9000; empty — AWS
-    s3_bucket: str = "homemusic"
+    s3_bucket: str = "weaver"
     s3_region: str = "us-east-1"
     s3_access_key: str = ""
     s3_secret_key: str = ""

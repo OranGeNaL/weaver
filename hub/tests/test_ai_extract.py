@@ -282,8 +282,8 @@ async def test_extract_from_images_request_shape_and_merge(llm_http) -> None:
     img = user_msg["content"][1]
     assert img["type"] == "image_url" and img["image_url"]["url"].startswith("data:image/png;base64,")
     assert req.headers["authorization"] == "Bearer test-key"
-    assert req.headers["http-referer"] == "https://github.com/homemusic"
-    assert req.headers["x-title"] == "HomeMusic"
+    assert req.headers["http-referer"] == "https://github.com/weaver"
+    assert req.headers["x-title"] == "Weaver"
 
     # the same two rows on both screenshots are deduplicated
     assert [i.title_raw for i in ex.items] == ["Группа крови", "Выхода нет"]

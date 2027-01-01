@@ -4,7 +4,7 @@ All functions here are synchronous (file I/O + CPU); async callers wrap them in 
 
 Tags are kept in a canonical Vorbis-comment-like form (`{"TITLE": ["..."], ...}`) and mapped to/from
 ID3v2.4 (mp3, wav, aiff), MP4 atoms (m4a) and Vorbis comments (flac, ogg vorbis, ogg opus).
-`HOMEMUSIC_TRACK_ID` / `HOMEMUSIC_ALBUM_ID` are the persistent catalogue ids written into exported files.
+`WEAVER_TRACK_ID` / `WEAVER_ALBUM_ID` are the persistent catalogue ids written into exported files.
 """
 
 from __future__ import annotations
@@ -34,12 +34,12 @@ _RELEASE_TYPES = {"album", "single", "ep", "compilation"}
 
 # TagData field -> custom tag name (TXXX desc / MP4 freeform name / Vorbis key)
 CUSTOM_FIELDS: dict[str, str] = {
-    "track_uid": "HOMEMUSIC_TRACK_ID",
-    "album_uid": "HOMEMUSIC_ALBUM_ID",
-    "source": "HOMEMUSIC_SOURCE",
-    "source_url": "HOMEMUSIC_SOURCE_URL",
-    "source_date": "HOMEMUSIC_SOURCE_DATE",
-    "acquired": "HOMEMUSIC_ACQUIRED",
+    "track_uid": "WEAVER_TRACK_ID",
+    "album_uid": "WEAVER_ALBUM_ID",
+    "source": "WEAVER_SOURCE",
+    "source_url": "WEAVER_SOURCE_URL",
+    "source_date": "WEAVER_SOURCE_DATE",
+    "acquired": "WEAVER_ACQUIRED",
     "deezer_track_id": "DEEZER_TRACK_ID",
     "deezer_album_id": "DEEZER_ALBUM_ID",
 }
@@ -526,8 +526,8 @@ def read_tags(path: Path) -> dict[str, Any]:
         "duration_s": float(length) if length else None,
         "has_cover": bool(cover),
         "explicit": v.get("explicit"),
-        "homemusic_track_id": v.get("track_uid"),
-        "homemusic_album_id": v.get("album_uid"),
+        "weaver_track_id": v.get("track_uid"),
+        "weaver_album_id": v.get("album_uid"),
         "source": v.get("source"),
         "source_url": v.get("source_url"),
         "source_date": v.get("source_date"),

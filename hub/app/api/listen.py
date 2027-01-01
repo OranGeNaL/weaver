@@ -56,11 +56,11 @@ async def stream(
     """Audio of the chosen file (Range → 206): the library file, the server copy of the picked file (read while
     it downloads), the copy of a file of a source without plain HTTP audio, or a preview proxied from its source.
     `q=mobile`: the light variant for a metered network (Opus copy of a heavy file, `app.light`); the answer says
-    which variant it is in `X-HomeMusic-Variant`."""
+    which variant it is in `X-Weaver-Variant`."""
     rng = request.headers.get("range") or ""
-    # the app loads the next tracks of its queue ahead (`X-HomeMusic-Prefetch`): that is no listen yet, its
+    # the app loads the next tracks of its queue ahead (`X-Weaver-Prefetch`): that is no listen yet, its
     # `start` event is (app/api/plays.py), and its server copy waits for those of played tracks
-    ahead = request.headers.get("x-homemusic-prefetch") == "1"
+    ahead = request.headers.get("x-weaver-prefetch") == "1"
     try:
         m = await listen.open_media(ref, rng or None, ahead=ahead, quality=q, full_only=full)
     except listen.ListenError as e:
@@ -69,9 +69,9 @@ async def stream(
         from app.imports.core import listened
 
         await listened(user.id, ref)  # a track of an economy import is downloaded once listened to
-    variant = {"X-HomeMusic-Listen-Kind": m.choice.kind}
+    variant = {"X-Weaver-Listen-Kind": m.choice.kind}
     if m.variant:
-        variant["X-HomeMusic-Variant"] = m.variant
+        variant["X-Weaver-Variant"] = m.variant
     if m.path is not None:
         return FileResponse(
             m.path, media_type=m.media_type, headers={"Cache-Control": "no-store", **m.headers, **variant}
