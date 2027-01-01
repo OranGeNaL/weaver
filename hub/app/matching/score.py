@@ -6,7 +6,8 @@ from dataclasses import dataclass, replace
 
 from rapidfuzz import fuzz
 
-from app.matching.normalize import Norm, normalize_artist, normalize_title, to_latin, version_kind
+from app.matching.aliases import artist_aliases, title_aliases
+from app.matching.normalize import Norm, _clean, normalize_artist, normalize_title, to_latin, version_kind
 
 W_TITLE, W_ARTIST, W_BONUS = 0.5, 0.35, 0.15
 VERSION_PENALTY = 0.2
@@ -30,15 +31,37 @@ def _ratio(a: str, b: str) -> float:
     return max(fuzz.ratio(a, b), fuzz.token_sort_ratio(a, b)) / 100
 
 
+def _alias_forms(text: str, aliases) -> tuple[str, ...]:
+    """Alias variants in the same cleaned (casefold/punctuation-free) form as a `Norm.text`."""
+    seen: dict[str, None] = {}
+    for variant in aliases(text):
+        cleaned = _clean(variant)
+        if cleaned:
+            seen.setdefault(cleaned, None)
+    return tuple(seen)
+
+
+def _alias_ratio(a: tuple[str, ...], b: tuple[str, ...], best: float) -> float:
+    for x in a:
+        for y in b:
+            if x == y:
+                return 1.0
+            best = max(best, _ratio(x, y))
+    return best
+
+
 def title_sim(a: Norm, b: Norm) -> float:
-    """Best of original/Latin forms. A truncated `a` is compared with the same-length prefix of `b`."""
+    """Best of original/Latin/alias forms. A truncated `a` is compared with the same-length prefix of `b`."""
     if a.truncated and len(a.text) >= MIN_PREFIX_LEN:
         best = 0.0
         for x, y in ((a.text, b.text), (a.latin, b.latin)):
             if x and y:
                 best = max(best, fuzz.ratio(x, y[: len(x)]) / 100)
-        return best
-    return max(_ratio(a.text, b.text), _ratio(a.latin, b.latin))
+    else:
+        best = max(_ratio(a.text, b.text), _ratio(a.latin, b.latin))
+    if best >= 1.0:
+        return 1.0
+    return _alias_ratio(_alias_forms(a.text, title_aliases), _alias_forms(b.text, title_aliases), best)
 
 
 def artist_sim(a: Norm, b: Norm) -> float:
@@ -48,7 +71,9 @@ def artist_sim(a: Norm, b: Norm) -> float:
         fa, fb = " ".join((a.text, *a.featured)), " ".join((b.text, *b.featured))
         full = max(fuzz.token_sort_ratio(fa, fb), fuzz.token_sort_ratio(to_latin(fa), to_latin(fb))) / 100
         best = max(best, full)
-    return best
+    if best >= 1.0:
+        return 1.0
+    return _alias_ratio(_alias_forms(a.text, artist_aliases), _alias_forms(b.text, artist_aliases), best)
 
 
 def _bonus(

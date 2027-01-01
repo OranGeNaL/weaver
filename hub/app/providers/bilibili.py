@@ -31,8 +31,9 @@ import yt_dlp
 from yt_dlp.utils import DownloadCancelled, DownloadError, ExtractorError
 
 from app.config import BilibiliCfg, get_settings
+from app.matching.aliases import artist_aliases, title_aliases
 from app.matching.normalize import _prep, normalize_artist, normalize_title
-from app.matching.score import artist_sim
+from app.matching.score import artist_sim, title_sim
 from app.matching.select import rank_candidates
 from app.net import RateLimiter, make_client
 from app.net_guard import EgressError, ResponseTooLarge, read_limited, safe_request
@@ -286,9 +287,13 @@ def _query_text(q: TrackQuery) -> str:
     return " ".join(p for p in (q.artist, q.title) if p).strip()
 
 
+_MAX_ALIAS_QUERIES = 12
+
+
 def _query_variants(q: TrackQuery) -> list[str]:
     """Search query variants: the full one, then a shorter main artist (Bilibili's search often misses a long
-    "A & B" credit) and the bare title. Empty results are retried with the next variant; the first non-empty wins."""
+    "A & B" credit), then explicit alias combinations (e.g. Japanese artist/title aliases for a Latin catalog
+    name). Empty results are retried with the next variant; the first non-empty wins."""
     out: list[str] = []
     if text := _query_text(q):
         out.append(text)
@@ -296,6 +301,16 @@ def _query_variants(q: TrackQuery) -> list[str]:
         short = re.split(r"\s*(?:&|,|;|\bfeat\.?\b|\bft\.?\b|\s+x\s+)\s*", q.artist, maxsplit=1, flags=re.I)[0].strip()
         if short and short != q.artist:
             out.append(f"{short} {q.title}")
+    if q.artist and q.title:
+        aliases_added = 0
+        for title in title_aliases(q.title):
+            for artist in artist_aliases(q.artist):
+                out.append(f"{artist} {title}")
+                aliases_added += 1
+                if aliases_added >= _MAX_ALIAS_QUERIES:
+                    break
+            if aliases_added >= _MAX_ALIAS_QUERIES:
+                break
     seen: set[str] = set()
     unique: list[str] = []
     for text in out:
@@ -319,9 +334,11 @@ def _artist_relevant(c: Candidate, q: TrackQuery, min_ratio: float) -> Candidate
     # no-dash upload still keeps its uploader as the artist (as_reupload).
     if not (raw.startswith(("【", "[")) or "】" in raw):
         return c
-    qt = normalize_title(q.title).text
-    ct = normalize_title(c.title).text
-    if qt and (qt in ct or qt in raw.casefold()):
+    qt_norm = normalize_title(q.title)
+    qt = qt_norm.text
+    ct_norm = normalize_title(c.title)
+    ct = ct_norm.text
+    if qt and (qt in ct or qt in raw.casefold() or title_sim(qt_norm, ct_norm) >= 0.9):
         return c.model_copy(update={"artist": q.artist})
     return c
 

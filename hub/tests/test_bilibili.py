@@ -747,6 +747,81 @@ async def test_services_registers_bilibili_only_when_enabled(monkeypatch):
         await svc_obj.stop()
 
 
+def test_query_variants_include_alias_combinations():
+    q = TrackQuery(artist="KISIDA KYODAN & THE AKEBOSI ROCKETS", title="Melt Downer", duration_s=208)
+    variants = bili_mod._query_variants(q)
+    assert variants[0] == "KISIDA KYODAN & THE AKEBOSI ROCKETS Melt Downer"
+    assert "KISIDA KYODAN Melt Downer" in variants
+    assert "岸田教団 原子崩し" in variants
+    assert "岸田教団 メルトダウナー" in variants
+    assert len(variants) <= 14
+    # The original Latin queries keep their order before alias combinations.
+    assert variants.index("KISIDA KYODAN Melt Downer") < variants.index("岸田教団 原子崩し")
+
+
+@respx.mock
+async def test_search_melt_downer_finds_bilibili_reuploads_via_aliases(provider, monkeypatch):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    keywords: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        kw = request.url.params["keyword"]
+        keywords.append(kw)
+        if "岸田教団" in kw and "原子崩し" in kw:
+            return httpx.Response(200, json=fixture())
+        return httpx.Response(200, json={"code": 0, "data": {"page": 1, "result": []}})
+
+    respx.get(SEARCH_URL).mock(side_effect=handler)
+    q = TrackQuery(artist="KISIDA KYODAN & THE AKEBOSI ROCKETS", title="Melt Downer", duration_s=208)
+    out = await provider.search(q, limit=5)
+    assert {c.provider_id for c in out} == {"BV1sKpg6bEyJ", "BV1f3ph61EZA"}
+    assert all(c.duration_s in (207, 209) for c in out)
+    assert keywords[0] == "KISIDA KYODAN & THE AKEBOSI ROCKETS Melt Downer"
+    assert keywords[-1] == "岸田教団 原子崩し"
+    assert provider._cache  # successful variant cached
+
+
+@respx.mock
+async def test_search_melt_downer_drops_clips_noise_and_foreign_tracks(provider, monkeypatch):
+    monkeypatch.setattr("app.net_guard.resolve_host", no_dns)
+    base = fixture()
+    good = base["data"]["result"][0]
+    data = {
+        "code": 0,
+        "data": {
+            "page": 1,
+            "result": [
+                good,
+                {**good, "bvid": "BV1clip00001", "duration": "0:12", "title": "【原子崩し】clip"},
+                {**good, "bvid": "BV1noise0001", "duration": "3:29", "title": "原子崩し (teaser)"},
+                {
+                    **good,
+                    "bvid": "BV1other0001",
+                    "duration": "3:29",
+                    "title": "【中日字幕】совсем другой трек",
+                    "author": "random",
+                },
+                {**base["data"]["result"][1]},
+            ],
+        },
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        kw = request.url.params["keyword"]
+        if "岸田教団" in kw and "原子崩し" in kw:
+            return httpx.Response(200, json=data)
+        return httpx.Response(200, json={"code": 0, "data": {"result": []}})
+
+    respx.get(SEARCH_URL).mock(side_effect=handler)
+    q = TrackQuery(artist="KISIDA KYODAN & THE AKEBOSI ROCKETS", title="Melt Downer", duration_s=208)
+    out = await provider.search(q, limit=10)
+    ids = [c.provider_id for c in out]
+    assert "BV1sKpg6bEyJ" in ids and "BV1f3ph61EZA" in ids
+    assert "BV1clip00001" not in ids  # too short
+    assert "BV1noise0001" not in ids  # clip word, not a full upload
+    assert "BV1other0001" not in ids  # unrelated title/artist
+
+
 def test_rank_accepts_full_bilibili_result():
     from app.config import MatchingCfg
 
@@ -756,3 +831,15 @@ def test_rank_accepts_full_bilibili_result():
     rescued = c.model_copy(update={"artist": ATOMIC_QUERY.artist})
     ranked = rank_candidates(ATOMIC_QUERY, [rescued], MatchingCfg())
     assert len(ranked) == 1 and ranked[0].provider_id == "BV1sKpg6bEyJ"
+
+
+def test_rank_accepts_alias_named_bilibili_reuploads():
+    from app.config import MatchingCfg
+
+    q = TrackQuery(artist="KISIDA KYODAN & THE AKEBOSI ROCKETS", title="Melt Downer", duration_s=208)
+    cands = [parse_search_result(item, q) for item in fixture()["data"]["result"][:2]]
+    assert all(c is not None for c in cands)
+    rescued = [bili_mod._artist_relevant(c, q, 0.9) for c in cands if c is not None]
+    ranked = rank_candidates(q, rescued, MatchingCfg())
+    assert {c.provider_id for c in ranked} == {"BV1sKpg6bEyJ", "BV1f3ph61EZA"}
+    assert all(c.score >= 0.9 for c in ranked)

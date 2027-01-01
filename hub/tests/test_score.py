@@ -97,3 +97,57 @@ def test_title_sim_short_truncated_uses_plain_ratio():
 )
 def test_artist_sim(a, b, ok):
     assert (artist_sim(normalize_artist(a), normalize_artist(b)) >= 0.9) is ok
+
+
+# ---------------------------------------------------------------- explicit cross-language aliases
+
+
+def test_alias_modules_return_variants_for_titles_and_artists():
+    from app.matching.aliases import artist_aliases, title_aliases
+
+    for text in ("Melt Downer", "meltdowner", "原子崩し", "メルトダウナー", "原子崩坏", "熔毁者"):
+        variants = title_aliases(text)
+        assert {"Melt Downer", "原子崩し", "メルトダウナー", "原子崩坏", "熔毁者"} <= set(variants)
+    noisy = "【中日字幕/ED完整版】魔禁外传 ...「原子崩し」/ 岸田教団&THE明星ロケッツ"
+    assert "Melt Downer" in title_aliases(noisy)
+
+    for text in (
+        "KISIDA KYODAN & THE AKEBOSI ROCKETS",
+        "KISIDA KYODAN & THE AKEBOSHI ROCKETS",
+        "岸田教団&THE明星ロケッツ",
+        "岸田教団 & THE 明星ロケッツ",
+        "岸田教団 and the明星ロケッツ",
+    ):
+        variants = artist_aliases(text)
+        assert "岸田教団" in variants
+        assert "KISIDA KYODAN & THE AKEBOSI ROCKETS" in variants
+        assert "KISIDA KYODAN & THE AKEBOSHI ROCKETS" in variants
+        assert "岸田教団&THE明星ロケッツ" in variants
+    assert title_aliases("Неизвестный трек") == ("Неизвестный трек",)
+    assert artist_aliases("Неизвестный артист") == ("Неизвестный артист",)
+
+
+def test_title_sim_and_artist_sim_use_aliases_and_keep_versions():
+    assert title_sim(normalize_title("Melt Downer"), normalize_title("原子崩し")) == 1.0
+    assert title_sim(normalize_title("Melt Downer"), normalize_title("メルトダウナー")) == 1.0
+    assert title_sim(normalize_title("Melt Downer"), normalize_title("熔毁者")) == 1.0
+    noisy = normalize_title("【中日字幕/完整ED】某暗部的少女共栖「原子崩坏（熔毁者）／原子崩し（メルトダウナー）」")
+    assert title_sim(normalize_title("Melt Downer"), noisy) == 1.0
+    assert title_sim(normalize_title("Melt Downer"), normalize_title("Совсем другой трек")) < 0.5
+
+    full = normalize_artist("KISIDA KYODAN & THE AKEBOSI ROCKETS")
+    assert artist_sim(full, normalize_artist("岸田教団&THE明星ロケッツ")) == 1.0
+    assert artist_sim(full, normalize_artist("岸田教団 & THE 明星ロケッツ")) == 1.0
+    assert artist_sim(full, normalize_artist("KISIDA KYODAN & THE AKEBOSHI ROCKETS")) == 1.0
+    assert artist_sim(full, normalize_artist("Совсем другой артист")) < 0.5
+
+    # Aliases must not swallow versions: the remix still gets the version penalty.
+    assert normalize_title("Melt Downer (Remix)").version == "remix"
+    bd = score(
+        "KISIDA KYODAN & THE AKEBOSI ROCKETS",
+        "Melt Downer",
+        "岸田教団&THE明星ロケッツ",
+        "原子崩し (Remix)",
+    )
+    assert bd.title == 1.0 and bd.artist == 1.0
+    assert bd.version_penalty == pytest.approx(0.2)
