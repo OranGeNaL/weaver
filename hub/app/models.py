@@ -76,13 +76,41 @@ class SearchHistory(Base):
 
 
 class AssistantDailyUsage(Base):
-    """Persistent message allowance, independent of saved chats and LLM token usage."""
+    """Persistent message allowance and token/cost budget, independent of saved chats."""
 
     __tablename__ = "assistant_daily_usage"
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
-    messages: Mapped[int] = mapped_column(Integer)
+    messages: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cost_usd: Mapped[float] = mapped_column(Float, default=0, server_default="0")
+
+
+class RateLimit(Base):
+    """Atomic fixed-window rate-limit bucket stored in Postgres (survives restarts and multiple workers)."""
+
+    __tablename__ = "rate_limits"
+    __table_args__ = (Index("ix_rate_limits_updated_at", "updated_at"),)
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class LibraryAudit(Base):
+    """Audit trail of destructive/curating operations on the shared library."""
+
+    __tablename__ = "library_audit"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    action: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[str] = mapped_column(String(128))
+    details_json: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Invite(Base):
@@ -560,13 +588,14 @@ class ImportItem(Base):
 
 
 class SourceMap(Base):
-    """What an id of a music service turned out to be in the catalog: shared by every import of every user."""
+    """What an id of a music service turned out to be in the catalog: scoped by owning user."""
 
     __tablename__ = "source_map"
 
     source: Mapped[str] = mapped_column(String(16), primary_key=True)  # yandex
     kind: Mapped[str] = mapped_column(String(16), primary_key=True)  # track/album/artist
     external_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, default=0, server_default="0")
     ref: Mapped[str | None] = mapped_column(String(64))
     match: Mapped[str] = mapped_column(String(16))  # exact/probable/not_found
     score: Mapped[float | None] = mapped_column(Float)

@@ -1,11 +1,11 @@
 ## 1. Подготовка, модель данных и миграция
 
-- [ ] 1.1 Зафиксировать базовую линию: прочитать `design.md`, `hub/app/models.py`, голову Alembic (`m4a7d2e9c1b3`), проверить `openspec validate security-hardening --strict`; результат — зелёный validate и список затронутых файлов в рабочем журнале.
-- [ ] 1.2 Добавить модель `RateLimit` и создать Alembic-миграцию `security_hardening` (`down_revision="m4a7d2e9c1b3"`): таблица `rate_limits` с PK `key`, `window_started_at`, `count`, `updated_at` и индексом по `updated_at`; проверить `cd hub && alembic upgrade head`.
-- [ ] 1.3 В той же миграции добавить `source_map.user_id` (default 0) и сменить PK на `(source, kind, external_id, user_id)`; обновить модель `SourceMap`; проверить `alembic upgrade head` и отсутствие расхождений `alembic check` (если доступно)/тестом `test_persistence`.
-- [ ] 1.4 В той же миграции добавить `assistant_daily_usage.tokens`, `cost_usd` и таблицу `library_audit` (`actor_id`, `action`, `target_type`, `target_id`, `details_json`, `created_at`); обновить модели; проверить миграцию на чистой и существующей тестовой БД.
-- [ ] 1.5 Реализовать downgrade для всех изменений 1.2–1.4 (drop `library_audit`, колонок, `rate_limits`, восстановление PK `source_map` с дедупликацией); проверить `alembic downgrade -1 && alembic upgrade head` на тестовой Postgres.
-- [ ] 1.6 Добавить доменный модуль атомарных rate limit'ов (например `hub/app/rate_limits.py`) с `consume(key, limit, window_s)` на Postgres upsert и `request_client_ip(request)`; покрыть unit-тестами `test_rate_limits_atomic_consume`, `test_rate_limits_window_reset`, `test_rate_limits_survives_reset` (новый `hub/tests/test_security_rate_limits.py`); `uv run pytest tests/test_security_rate_limits.py -q`.
+- [x] 1.1 Зафиксировать базовую линию: прочитать `design.md`, `hub/app/models.py`, голову Alembic (`m4a7d2e9c1b3`), проверить `openspec validate security-hardening --strict`; результат — зелёный validate и список затронутых файлов в рабочем журнале.
+- [x] 1.2 Добавить модель `RateLimit` и создать Alembic-миграцию `security_hardening` (`down_revision="m4a7d2e9c1b3"`): таблица `rate_limits` с PK `key`, `window_started_at`, `count`, `updated_at` и индексом по `updated_at`; проверить `cd hub && alembic upgrade head`.
+- [x] 1.3 В той же миграции добавить `source_map.user_id` (default 0) и сменить PK на `(source, kind, external_id, user_id)`; обновить модель `SourceMap`; проверить `alembic upgrade head` и отсутствие расхождений `alembic check` (если доступно)/тестом `test_persistence`.
+- [x] 1.4 В той же миграции добавить `assistant_daily_usage.tokens`, `cost_usd` и таблицу `library_audit` (`actor_id`, `action`, `target_type`, `target_id`, `details_json`, `created_at`); обновить модели; проверить миграцию на чистой и существующей тестовой БД.
+- [x] 1.5 Реализовать downgrade для всех изменений 1.2–1.4 (drop `library_audit`, колонок, `rate_limits`, восстановление PK `source_map` с дедупликацией); проверить `alembic downgrade -1 && alembic upgrade head` на тестовой Postgres.
+- [x] 1.6 Добавить доменный модуль атомарных rate limit'ов (например `hub/app/rate_limits.py`) с `consume(key, limit, window_s)` на Postgres upsert и `request_client_ip(request)`; покрыть unit-тестами `test_rate_limits_atomic_consume`, `test_rate_limits_window_reset`, `test_rate_limits_survives_reset` (новый `hub/tests/test_security_rate_limits.py`); `uv run pytest tests/test_security_rate_limits.py -q`.
 
 ## 2. Security core: egress/SSRF, тело запросов, заголовки, валидация секретов
 
