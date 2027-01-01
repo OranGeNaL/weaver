@@ -148,6 +148,7 @@ class Choice:
 class _Job:
     task: asyncio.Task[Any]
     prio: Priority
+    cand: Candidate | None = None  # the file a `_fetching` job downloads
 
 
 @dataclass(eq=False)
@@ -215,7 +216,14 @@ async def choose(ref: str, *, background: bool = False, stale: Choice | None = N
     also survives the caller going away (the next tap finds it ready). `background`: a prefetch, which yields to
     user requests (a user request joining it lifts it). `stale`: this pick did not open, find another."""
     hit = _choices.get(ref)
-    if hit and hit is not stale and hit.fresh() and _usable(hit) and not (full_only and hit.kind == "preview"):
+    if (
+        hit
+        and hit is not stale
+        and hit.fresh()
+        and _usable(hit)
+        and not (full_only and hit.kind == "preview")
+        and not (hit.kind == "preview" and hit.transient and ref in _fetching)
+    ):
         hit.at = time.monotonic()
         return hit
     job = _inflight.get(ref)
@@ -244,6 +252,10 @@ def _usable(c: Choice) -> bool:
     # an owned blob is playable while the bucket has it; a cached copy makes it cheap
     if c.kind == "library":
         return bool(c.uid) and (c.path is None or c.path.is_file())
+    if c.kind == "full" and c.candidate is not None and c.candidate.provider not in svc.providers:
+        return False
+    if c.local is not None and not c.local.is_file():
+        return False
     return c.path is None or c.path.is_file()
 
 
@@ -263,7 +275,18 @@ async def open_media(
         if c.kind == "library":
             return await _library_media(c, range_header, lite=lite, ahead=ahead)
         if _downloads_only(c):
-            await _predownload(c)
+            try:
+                await _predownload(c, timeout_s=_download_timeout_s(ahead=ahead))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                if retry:
+                    if isinstance(e, ListenError):
+                        raise
+                    raise ListenError(502, f"Не удалось получить локальную копию: {e}") from e
+                log.info("listen %s: local copy failed: %s", ref, e)
+                c = await choose(ref, background=ahead, stale=c, full_only=full_only)
+                continue
             _heard(c)
             assert c.local is not None
             media = Media(c, path=c.local, media_type=local_media_type(c.local))
@@ -636,7 +659,9 @@ async def _warm(ref: str) -> None:
     """Pick the file and open it once, so a tap streams at once."""
     try:
         c = await choose(ref, background=True)
-        if c.kind == "full" and c.source is None and not await _opens(c):
+        if c.kind == "preview" and c.transient:
+            _missed[ref] = time.monotonic() + TRANSIENT_TTL_S
+        if c.kind == "full" and c.source is None and c.local is None and not await _opens_bounded(c):
             await choose(ref, background=True, stale=c)
     except ListenError as e:
         log.info("listen prefetch %s: %s", ref, e)
@@ -711,6 +736,10 @@ async def _resolve(ref: str, *, probe: bool, remembered: bool, full_only: bool =
     how = "remembered"
     if choice is not None and probe and choice.kind == "full" and not await _opens_bounded(choice):
         choice = None  # the remembered file is gone
+    if choice is not None and choice.kind == "full" and _downloads_only(choice) and choice.local is None:
+        # a remembered download-only pick must still have its local copy (bounded by the download budget)
+        if not await _opens_bounded(choice):
+            choice = None
     if choice is None:
         if not remembered:
             await cache_delete(_key(ref))
@@ -746,7 +775,7 @@ async def _resolve_file(ref: str, *, probe: bool, remembered: bool) -> Choice:
     choice = await _remembered(ref, library=False)
     if choice is None:
         raise ListenError(404, "Файл не найден: повторите поиск")
-    if probe and not await _opens(choice):
+    if probe and not await _opens_bounded(choice):
         raise ListenError(502, "Источник не отдаёт этот файл")
     _choices[ref] = choice
     return choice
@@ -808,7 +837,8 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
         from app.catalog.yandex import cis_release
 
         pq = q.model_copy(update={"lang": "ru"}) if cis_release(meta.get("upc"), q.isrc) else q
-    providers = svc.provider_order(pq)
+    regular = svc.provider_order(pq)
+    configured = svc.provider_order(pq, for_download=True)
 
     def full(cands: list[Candidate]) -> Choice:
         return Choice(
@@ -825,26 +855,101 @@ async def _resolve_deezer(ref: str, id_: str, probe: bool, *, full_only: bool = 
         )
 
     trouble: list[str] = []  # sources that failed, files that didn't open: "not found" may not be true
-    if probe:
-        for p in providers:
-            if cands := await _search(ref, p, pq, trouble):
-                choice = full(cands)
-                if await _opens_bounded(choice):
-                    return choice
-                trouble.append(f"{p.name}: файлы не открываются")
-    elif cands := await _search_all(ref, providers, pq, trouble):
-        return full(cands)
+    dl_deadline: list[float | None] = [None]
 
-    # A failed regular source must not silently turn a full-song request into a short preview.
-    regular = {p.name for p in providers}
-    for p in svc.provider_order(pq, for_download=True):
-        if p.name in regular:
-            continue
-        if cands := await _search(ref, p, pq, trouble, timeout_s=FALLBACK_TIMEOUT_S):
-            choice = full(cands)
-            if not probe or await _opens_bounded(choice):
-                return choice
-            trouble.append(f"{p.name}: файлы не открываются")
+    def deadline() -> float:
+        if dl_deadline[0] is None:
+            dl_deadline[0] = time.monotonic() + _download_budget()
+        return dl_deadline[0]
+
+    async def accept_download_only(p, cands: list[Candidate]) -> Choice | None:
+        """A download-only candidate is accepted only after its bounded download to the local cache."""
+        remaining_cands = list(cands)
+        while remaining_cands:
+            remaining = deadline() - time.monotonic()
+            if remaining <= 0:
+                trouble.append(f"{p.name}: превышено время ожидания загрузки")
+                return None
+            choice = full(remaining_cands)
+            try:
+                await _predownload(choice, timeout_s=remaining)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.info("listen %s: %s download failed: %s", ref, p.name, e)
+                msg = str(e) if isinstance(e, ListenError) else f"{p.name}: {e}"
+                if p.name not in msg:
+                    msg = f"{p.name}: {msg}"
+                trouble.append(msg)
+                job = _fetching.get(ref)
+                if job is not None and not job.task.done():
+                    return None  # timed out: the shared download keeps running in the background
+                if job is not None and job.task.done() and _fetching.get(ref) is job:
+                    _fetching.pop(ref, None)
+                remaining_cands = remaining_cands[1:]
+                continue
+            return choice
+        return None
+
+    async def try_provider(p, cands: list[Candidate], *, open_stream: bool) -> Choice | None:
+        if _is_download_only(p):
+            return await accept_download_only(p, cands)
+        choice = full(cands)
+        if not open_stream or await _opens_bounded(choice):
+            return choice
+        trouble.append(f"{p.name}: файлы не открываются")
+        return None
+
+    async def search_in_order(providers: list) -> Choice | None:
+        tasks = [(p, asyncio.create_task(_search(ref, p, pq, trouble))) for p in providers]
+        try:
+            for p, task in tasks:
+                cands = await task
+                if not cands:
+                    continue
+                if not _is_download_only(p):
+                    return full(cands)
+                if choice := await accept_download_only(p, cands):
+                    return choice
+            return None
+        finally:
+            for _, task in tasks:
+                if not task.done():
+                    task.cancel()
+
+    regular_names = {p.name for p in regular}
+    fallback = [p for p in configured if p.name not in regular_names]
+    extra = _extra_download_only(configured)
+    if probe:
+        for p in [*configured, *extra]:
+            if cands := await _search(
+                ref,
+                p,
+                pq,
+                trouble,
+                timeout_s=(
+                    DOWNLOAD_ONLY_SEARCH_TIMEOUT_S
+                    if _is_download_only(p)
+                    else FALLBACK_TIMEOUT_S
+                    if p.name not in regular_names
+                    else None
+                ),
+            ):
+                if choice := await try_provider(p, cands, open_stream=True):
+                    return choice
+    else:
+        if choice := await search_in_order(regular):
+            return choice
+        for p in [*fallback, *extra]:
+            if cands := await _search(
+                ref,
+                p,
+                pq,
+                trouble,
+                timeout_s=(DOWNLOAD_ONLY_SEARCH_TIMEOUT_S if _is_download_only(p) else FALLBACK_TIMEOUT_S),
+            ):
+                if choice := await try_provider(p, cands, open_stream=False):
+                    return choice
 
     # A queued heart may have finished importing while these sources were being searched.
     found = await _library_track(query)
@@ -864,22 +969,87 @@ SEARCH_TIMEOUT_S = 6.0
 FALLBACK_TIMEOUT_S = 8.0
 # A YouTube file takes ~8 s to extract, then its URL may wait for an ad before the video (`ytdlp.MAX_AD_WAIT_S`)
 OPEN_TIMEOUT_S = 25.0
+# Download-only fallback (Soulseek, Bilibili, SoundCloud in `sources`): bounded search and local-copy budgets
+DOWNLOAD_ONLY_SEARCH_TIMEOUT_S = 8.0
+DOWNLOAD_ONLY_BUDGET_FOREGROUND_S = 20.0
+DOWNLOAD_ONLY_BUDGET_AHEAD_S = 8.0
+SOULSEEK_HEALTH_TIMEOUT_S = 2.0
 
 
-async def _opens_bounded(choice: Choice) -> bool:
+def _is_download_only(p) -> bool:
+    return getattr(p, "streams", True) is False
+
+
+def _extra_download_only(configured: list) -> list:
+    """Enabled download-only providers not listed in `sources` (Soulseek, extra Bilibili...), Soulseek last."""
+    names = {p.name for p in configured}
+    extra: list = []
+    soulseek: list = []
+    for name, p in svc.providers.items():
+        if name in names or not _is_download_only(p):
+            continue
+        (soulseek if name == "soulseek" else extra).append(p)
+    return [*extra, *soulseek]
+
+
+def _listen_order(pq: TrackQuery) -> list:
+    configured = svc.provider_order(pq, for_download=True)
+    return [*configured, *_extra_download_only(configured)]
+
+
+def _download_budget() -> float:
+    return DOWNLOAD_ONLY_BUDGET_AHEAD_S if in_background() else DOWNLOAD_ONLY_BUDGET_FOREGROUND_S
+
+
+def _download_timeout_s(*, ahead: bool = False) -> float:
+    return DOWNLOAD_ONLY_BUDGET_AHEAD_S if (ahead or in_background()) else DOWNLOAD_ONLY_BUDGET_FOREGROUND_S
+
+
+async def _download_only_ready(p) -> bool:
+    if p.name == "soulseek" and (health := getattr(p, "health", None)) is not None:
+        try:
+            state = await asyncio.wait_for(health(), SOULSEEK_HEALTH_TIMEOUT_S)
+        except Exception:
+            return False
+        if state != "ready":
+            log.info("listen: soulseek skipped (%s)", state)
+            return False
+    return True
+
+
+async def _opens_bounded(choice: Choice, *, timeout_s: float | None = None, deadline: float | None = None) -> bool:
+    if timeout_s is None and deadline is not None:
+        timeout_s = deadline - time.monotonic()
+    if timeout_s is None:
+        timeout_s = _download_timeout_s() if _downloads_only(choice) else OPEN_TIMEOUT_S
+    if timeout_s <= 0:
+        return False
     try:
-        return await asyncio.wait_for(_opens(choice), OPEN_TIMEOUT_S)
+        return await asyncio.wait_for(_opens(choice), timeout_s)
     except TimeoutError:
         return False
 
 
 async def _search(
-    ref: str, p, pq: TrackQuery, trouble: list[str], *, timeout_s: float | None = None
+    ref: str,
+    p,
+    pq: TrackQuery,
+    trouble: list[str],
+    *,
+    timeout_s: float | None = None,
 ) -> list[Candidate]:
+    download_only = _is_download_only(p)
+    if download_only:
+        if not await _download_only_ready(p):
+            return []
+        if timeout_s is None:
+            timeout_s = DOWNLOAD_ONLY_SEARCH_TIMEOUT_S
+    if timeout_s is None:
+        timeout_s = SEARCH_TIMEOUT_S
     try:
         cands, err = await asyncio.wait_for(
             search_provider(p, pq, 0, limit=SEARCH_LIMIT, enrich_top_n=0),
-            SEARCH_TIMEOUT_S if timeout_s is None else timeout_s,
+            timeout_s,
         )
     except TimeoutError:
         cands, err = [], f"{p.name}: превышено время ожидания поиска"
@@ -1033,28 +1203,68 @@ def _downloads_only(c: Choice) -> bool:
     return provider is not None and not getattr(provider, "streams", True)
 
 
-async def _predownload(c: Choice) -> Path:
+async def _await_job(job: _Job, timeout_s: float | None) -> Any:
+    """Wait for a shared download without cancelling it on timeout (it may still be joined by a foreground tap)."""
+    if job.task.done():
+        return await asyncio.shield(job.task)
+    if timeout_s is not None and timeout_s <= 0:
+        raise TimeoutError
+    if timeout_s is None:
+        return await asyncio.shield(job.task)
+    return await asyncio.wait_for(asyncio.shield(job.task), timeout_s)
+
+
+async def _predownload(c: Choice, *, timeout_s: float | None = None, deadline: float | None = None) -> Path:
     """The local copy of the file (downloaded now, or already). Concurrent callers share one download; a user
-    request joining a background one lifts it."""
+    request joining a background one lifts it. A timeout limits only this wait: the shared task keeps running and
+    a foreground request can still join it."""
     if c.local is not None and c.local.is_file():
         await asyncio.to_thread(os.utime, c.local)  # in use: pruned last
         return c.local
     job = _fetching.get(c.ref)
+    if job is not None and c.candidate is not None and job.cand is not None and not _same_file(job.cand, c.candidate):
+        # the pick moved to another file: the old download is no longer wanted
+        if not job.task.done():
+            job.task.cancel()
+            try:
+                await job.task
+            except BaseException:
+                pass
+        if _fetching.get(c.ref) is job:
+            _fetching.pop(c.ref, None)
+        job = None
     if job is None:
         assert c.candidate is not None
         prio = Priority(in_background())
-        job = _Job(asyncio.create_task(_fetch_local(c.ref, c.candidate), context=priority_context(prio)), prio)
+        job = _Job(
+            asyncio.create_task(_fetch_local(c.ref, c.candidate), context=priority_context(prio)),
+            prio,
+            c.candidate,
+        )
         _fetching[c.ref] = job
 
-        def done(t: asyncio.Task, _ref: str = c.ref) -> None:
-            _fetching.pop(_ref, None)
+        def done(t: asyncio.Task, _ref: str = c.ref, _job: _Job = job) -> None:
+            if _fetching.get(_ref) is _job:
+                _fetching.pop(_ref, None)
             if not t.cancelled():
                 t.exception()  # retrieved here: nobody may be awaiting it any more
 
         job.task.add_done_callback(done)
     elif not in_background():
         job.prio.foreground()
-    local = cast(Path, await asyncio.shield(job.task))
+    if timeout_s is None and deadline is not None:
+        timeout_s = deadline - time.monotonic()
+    try:
+        local = cast(Path, await _await_job(job, timeout_s))
+    except TimeoutError:
+        provider = c.candidate.provider if c.candidate else "источник"
+        raise ListenError(502, f"{provider}: превышено время ожидания загрузки") from None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        if job.task.done() and _fetching.get(c.ref) is job:
+            _fetching.pop(c.ref, None)
+        raise
     c.local = local
     return local
 
@@ -1067,9 +1277,26 @@ async def _fetch_local(ref: str, cand: Candidate) -> Path:
     root = get_settings().data_dir / "cache" / LOCAL_DIR
     await asyncio.to_thread(prune_local, root, _busy_dirs() - {_local_name(ref)})
     dest = root / _local_name(ref)
+    if dest.is_dir():
+        existing = [
+            p
+            for p in dest.iterdir()
+            if p.is_file()
+            and not p.is_symlink()
+            and p.suffix.lower() in LOCAL_MEDIA_TYPES
+            and not p.name.endswith(".part")
+            and p.stat().st_size > 0
+        ]
+        if existing:
+            path = max(existing, key=lambda p: p.stat().st_mtime)
+            await asyncio.to_thread(os.utime, path)  # in use: pruned last
+            return path
     try:
         await asyncio.to_thread(dest.mkdir, parents=True, exist_ok=True)
         path = await provider.fetch(cand, dest)
+    except asyncio.CancelledError:
+        await asyncio.to_thread(shutil.rmtree, dest, True)
+        raise
     except Exception as e:
         await asyncio.to_thread(shutil.rmtree, dest, True)
         raise ListenError(502, f"{cand.provider}: {e}") from e
@@ -1463,8 +1690,8 @@ def _payload(c: Choice) -> dict:
 
 
 def _source_names(pquery: dict | None) -> list[str]:
-    """The sources a pick of this query is searched in, in order (with the download fallback)."""
-    return [p.name for p in svc.provider_order(TrackQuery(**pquery), for_download=True)] if pquery else []
+    """The sources a pick of this query is searched in, in order (with the download-only fallback)."""
+    return [p.name for p in _listen_order(TrackQuery(**pquery))] if pquery else []
 
 
 def _outranked(provider: str, pquery: dict, sources: list[str]) -> bool:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -902,3 +903,250 @@ async def test_listen_needs_login(env):
     async with app_client(env["app"], login=None) as anon:
         assert (await anon.get("/api/listen", params={"ref": "dz:100"})).status_code == 401
         assert (await anon.get("/api/listen/stream", params={"ref": "dz:100"})).status_code == 401
+
+
+# --- download-only fallback (Soulseek, Bilibili, fake streams=False providers) ---------------------------------
+
+
+async def test_download_only_fallback_downloads_and_streams_local_copy(env):
+    from app import listen
+    from app.providers.base import Candidate
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    hm.cands, fm.cands = [], []
+    bili = FakeProvider(
+        "bilibili",
+        [
+            Candidate(
+                provider="bilibili",
+                provider_id="BV1sKpg6bEyJ",
+                artist="Кино",
+                title="Группа крови",
+                duration_s=245,
+                page_url="https://www.bilibili.com/video/BV1sKpg6bEyJ",
+                upload_date=date(2026, 10, 1),
+            )
+        ],
+        streams=False,
+    )
+    svc.providers["bilibili"] = bili
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["kind"] == "full" and out["provider"] == "bilibili"
+    assert out["page_url"] == "https://www.bilibili.com/video/BV1sKpg6bEyJ"
+    assert bili.fetched == 1 and bili.searched == 1
+    assert deezer().previews == 0  # preview was not requested
+
+    r = await c.get(out["stream_url"], headers={"Range": "bytes=100-199"})
+    assert r.status_code == 206 and r.content == AUDIO[100:200]
+    r = await c.get(out["stream_url"])
+    assert r.status_code == 200 and r.content == AUDIO
+    assert bili.fetched == 1  # served from the local cache
+
+    from app.config import get_settings
+
+    local_root = get_settings().data_dir / "cache" / listen.LOCAL_DIR
+    assert len(list(local_root.glob("*/*.mp3"))) == 1
+
+    # remembered across a restart (catalog_cache) without a new search or download
+    await listen.reset()
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    assert bili.searched == 1 and bili.fetched == 1
+    r = await c.get(r.json()["stream_url"], headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == AUDIO[:10]
+
+
+async def test_download_only_failure_falls_back_to_preview_then_full_gets_503(env):
+    from app.providers.base import ProviderError
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    bili = FakeProvider("bilibili", [cand("BV1f3ph61EZA", "", provider="bilibili")], streams=False)
+
+    async def broken(c_, dest_dir, on_progress=None):
+        raise ProviderError("загрузка не удалась")
+
+    bili.fetch = broken  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "preview" and r.json()["duration_s"] == 30
+    assert deezer().previews == 0  # preview link is only fetched on stream, not /api/listen
+    response = await c.get("/api/listen/stream", params={"ref": "dz:100", "full": "1"})
+    assert response.status_code == 503 and "Полная версия" in response.json()["detail"]
+    assert not any(call.request.url.host == "preview.test" for call in env["mock"].calls)
+
+
+async def test_download_only_without_preview_returns_502_or_404(env):
+    from app.providers.base import ProviderError
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    set_deezer(FakeDeezer(preview=None))
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+
+    async def broken(c_, dest_dir, on_progress=None):
+        raise ProviderError("загрузка не удалась")
+
+    bili.fetch = broken  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 502 and "недоступны" in r.json()["detail"]
+
+    bili.cands = []
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 404 and "ни в одном источнике" in r.json()["detail"]
+
+
+async def test_download_only_foreground_timeout_does_not_block(env, monkeypatch):
+    from app import listen
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(c_, dest_dir, on_progress=None):
+        started.set()
+        await release.wait()
+        out = Path(dest_dir) / "bilibili.mp3"
+        out.write_bytes(AUDIO)
+        return out
+
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    bili.fetch = slow  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_FOREGROUND_S", 0.05)
+    t0 = asyncio.get_running_loop().time()
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    elapsed = asyncio.get_running_loop().time() - t0
+    assert r.status_code == 200 and r.json()["kind"] == "preview" and elapsed < 1.0
+    assert started.is_set()
+    hit = listen._choices["dz:100"]
+    assert hit.transient  # a timed-out download must not be remembered for long
+    assert "dz:100" in listen._fetching  # shared download stays joinable
+    release.set()
+    await settled(lambda: not listen._fetching)
+
+
+async def test_slow_download_only_prefetch_is_bounded_and_foreground_joins(env, monkeypatch):
+    from app import listen
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = [0]
+
+    async def slow(c_, dest_dir, on_progress=None):
+        calls[0] += 1
+        started.set()
+        await release.wait()
+        out = Path(dest_dir) / "bilibili.mp3"
+        out.write_bytes(AUDIO)
+        return out
+
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    bili.fetch = slow  # type: ignore[method-assign]
+    svc.providers["bilibili"] = bili
+    # prefetch budget expires, but the shared download stays in `_fetching`; a foreground tap joins it
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_AHEAD_S", 0.05)
+    monkeypatch.setattr(listen, "DOWNLOAD_ONLY_BUDGET_FOREGROUND_S", 2.0)
+    r = await c.post("/api/listen/prefetch", json={"refs": ["dz:100"]})
+    assert r.status_code == 200 and r.json()["queued"] == 1
+    await asyncio.wait_for(started.wait(), 1)
+    await settled(lambda: "dz:100" in listen._fetching and listen._choices.get("dz:100") is not None)
+    job = listen._fetching["dz:100"]
+    assert job.task.done() is False
+    hit = listen._choices.get("dz:100")
+    if hit is not None and hit.kind == "preview":
+        # let the foreground request re-resolve instead of trusting the transient preview
+        hit.at -= listen.TRANSIENT_TTL_S + 1
+    pending = asyncio.create_task(c.get("/api/listen", params={"ref": "dz:100"}))
+    await asyncio.sleep(0.05)
+    release.set()
+    r = await asyncio.wait_for(pending, 2)
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    assert calls[0] == 1  # one shared download
+    assert job.prio.background is False  # a foreground tap lifted the background download
+    await settled(lambda: not listen._fetching)
+
+
+async def test_unhealthy_soulseek_is_not_queried_for_listening(env):
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    sls = FakeProvider("soulseek", [cand("s1", "", provider="soulseek")], streams=False)
+
+    async def health():
+        return "disconnected"
+
+    sls.health = health  # type: ignore[attr-defined]
+    svc.providers["soulseek"] = sls
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview"
+    assert sls.searched == 0 and sls.fetched == 0
+
+
+async def test_download_only_choice_is_re_evaluated_when_order_changes(env):
+    from app import listen
+    from app.config import get_settings
+    from app.services import svc
+
+    c = env["client"]
+    env["hm"].cands = env["fm"].cands = []
+    bili = FakeProvider("bilibili", [cand("BV1sKpg6bEyJ", "", provider="bilibili")], streams=False)
+    svc.providers["bilibili"] = bili
+    assert (await c.get("/api/listen", params={"ref": "dz:100"})).json()["provider"] == "bilibili"
+    await listen.reset()
+
+    yt = FakeProvider("ytdlp", [cand("yt", "https://cdn.test/good.mp3", provider="ytdlp")])
+    svc.providers["ytdlp"] = yt
+    get_settings().cfg.sources.ru = ["ytdlp", "hitmoz", "hitmos_fm"]
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.json()["provider"] == "ytdlp"
+    assert bili.searched == 1  # not asked again behind the new preferred streaming source
+
+
+async def test_search_providers_shows_bilibili_and_file_ref_plays_local_copy(env):
+    from app import listen
+    from app.providers.base import Candidate
+    from app.services import svc
+
+    c = env["client"]
+    bili = FakeProvider(
+        "bilibili",
+        [
+            Candidate(
+                provider="bilibili",
+                provider_id="BV1sKpg6bEyJ",
+                artist="Кино",
+                title="Группа крови",
+                duration_s=245,
+                page_url="https://www.bilibili.com/video/BV1sKpg6bEyJ",
+            )
+        ],
+        streams=False,
+    )
+    svc.providers["bilibili"] = bili
+    files = await search_files(c)  # group=sources
+    [f] = [x for x in files if x["provider"] == "bilibili"]
+    assert f["provider_id"] == "BV1sKpg6bEyJ" and f["token"]
+    assert f["page_url"] == "https://www.bilibili.com/video/BV1sKpg6bEyJ"
+
+    r = await c.get("/api/listen", params={"ref": "file:bilibili:BV1sKpg6bEyJ"})
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "full" and r.json()["provider"] == "bilibili"
+    r = await c.get(r.json()["stream_url"], headers={"Range": "bytes=0-9"})
+    assert r.status_code == 206 and r.content == AUDIO[:10]
+    assert bili.fetched == 1
+    await listen.reset()

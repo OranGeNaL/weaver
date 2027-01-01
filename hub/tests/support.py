@@ -130,7 +130,14 @@ class FakeProvider:
 
     async def fetch(self, c, dest_dir, on_progress=None):
         if self.src is None:
-            raise AssertionError("listening must not download")
+            if self.streams is not False:
+                raise AssertionError("listening must not download")
+            self.fetched += 1
+            out = Path(dest_dir) / f"{self.name}_{c.provider_id}.mp3"
+            out.write_bytes(bytes(range(256)) * 1024)  # a streams=False source is downloaded to play
+            if on_progress:
+                on_progress(1.0)
+            return out
         self.fetched += 1
         out = Path(dest_dir) / f"{self.name}_{c.provider_id}.mp3"
         shutil.copy(self.src, out)
