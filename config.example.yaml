@@ -80,11 +80,30 @@ uploads:
 
 library:
   trash_days: 30
-  backup_hour: 4   # local time; daily copy of the Hub DB to MUSIC_ROOT/.backups
+  backup_hour: 4   # container time (usually UTC); daily copy of the Hub DB to MUSIC_ROOT/.backups
 
+# «Микс дня» (MIXES.md 6): fields match MixesCfg in hub/app/config.py.
 mixes:
+  size: 50  # songs in a daily mix
+  reserve: 20  # extra songs taken beyond `size`: a song that did not download is replaced by the next one
+  default_hour: 5  # local time (`TIMEZONE`) of the first build; each user can change their hour in the app
+  seeds: 8  # seed tracks taken from the taste profile
+  max_per_artist: 2  # songs of one artist in a mix
+  min_duration_s: 90
+  max_duration_s: 600
+  # generator weights in the score (`app.mixes.build`)
+  weights:
+    favorites: 1.0
+    stash: 0.8
+    ytm_radio: 1.0
+    lastfm_similar: 0.8
+    deezer_radio: 0.7
+    yandex_similar: 0.8
+    similar_artists: 0.6
+    new_releases: 0.7
+    yandex_wave: 1.0
   taste_model: v2  # v1 is the rollback: new mixes and new wave sessions switch back
-  taste_shadow: false
+  taste_shadow: false  # also build the shadow taste profile and record the comparison in the mix report
 
 analytics:
   exclude_users: []  # Hub user names left out of the admin's totals and taste matrix (a QA account)
