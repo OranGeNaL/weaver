@@ -1,19 +1,21 @@
 import { useState } from 'react';
 import { api, withQuery } from '../api/client';
 import type { SpotifyLinkOut } from '../api/types';
-import { startDownload } from '../lib/actions';
 import { fmtDuration } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { navigate } from '../lib/router';
 import {
   SPOTIFY_DOWNLOAD_LIMIT,
-  spotifyDownloadPayload,
+  runSpotifyDownload,
+  spotifyBatchedNotice,
+  spotifyDownloadPlan,
+  spotifyDownloadToast,
   spotifySearchQuery,
-  spotifySlicedNotice,
   spotifyTracks,
   spotifyTruncatedNotice,
 } from '../lib/spotifyLink';
 import { Button, Cover, ErrorState, ExplicitBadge, Notice, SectionTitle, SkeletonRows, cx } from './ui';
+import { toast } from '../lib/ui';
 
 const KIND_LABEL: Record<SpotifyLinkOut['kind'], string> = {
   track: 'Трек',
@@ -25,6 +27,7 @@ const KIND_LABEL: Record<SpotifyLinkOut['kind'], string> = {
 export function SpotifyLinkResult({ url }: { url: string }) {
   const res = useAsync((s) => api.spotifyLink(url, s), [url]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [progress, setProgress] = useState<{ sent: number; total: number } | null>(null);
 
   if (res.loading && !res.data) return <SkeletonRows n={5} />;
   if (res.error) return <ErrorState text={res.error} onRetry={() => res.reload()} />;
@@ -34,17 +37,26 @@ export function SpotifyLinkResult({ url }: { url: string }) {
   const artistLine = data.artists.join(', ');
   const tracks = spotifyTracks(data);
   const totalSeconds = tracks.reduce((n, t) => n + (t.duration_s ?? 0), 0);
-  const { items, total, sliced } = spotifyDownloadPayload(data);
+  const total = tracks.length;
+  const batched = total > SPOTIFY_DOWNLOAD_LIMIT;
   const truncatedNotice = spotifyTruncatedNotice(data, tracks.length);
   const searchQuery = spotifySearchQuery(data);
 
-  const run = async (key: string, body: Parameters<typeof startDownload>[0]) => {
+  const run = async (key: string, newPlaylistName?: string) => {
+    if (!total) return;
     setBusy(key);
-    try {
-      await startDownload(body);
-    } finally {
-      setBusy(null);
-    }
+    setProgress(null);
+    const plan = spotifyDownloadPlan(data, { newPlaylistName });
+    const result = await runSpotifyDownload(
+      plan.batches,
+      (body) => api.download(body),
+      (sent, count) => setProgress(count > 1 ? { sent, total: count } : null),
+    );
+    setBusy(null);
+    setProgress(null);
+    const summary = spotifyDownloadToast(result);
+    const link = result.ok && result.queued > 0 ? { label: 'Загрузки', to: '/downloads' } : undefined;
+    toast(summary.text, summary.kind, link);
   };
 
   return (
@@ -64,34 +76,35 @@ export function SpotifyLinkResult({ url }: { url: string }) {
         </div>
       </section>
 
-      {(truncatedNotice || sliced) && (
+      {(truncatedNotice || batched || progress) && (
         <div className="space-y-2 px-4 pt-3">
           {truncatedNotice && <Notice kind="info">{truncatedNotice}</Notice>}
-          {sliced && <Notice kind="info">{spotifySlicedNotice(total, SPOTIFY_DOWNLOAD_LIMIT)}</Notice>}
+          {batched && <Notice kind="info">{spotifyBatchedNotice(total, SPOTIFY_DOWNLOAD_LIMIT)}</Notice>}
+          {progress && <Notice kind="info">Скачиваем частями: {progress.sent} из {progress.total}…</Notice>}
         </div>
       )}
 
       <div className="flex flex-col gap-2 px-4 pt-4">
         {data.kind === 'track' && (
-          <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!items.length}
-            onClick={() => void run('download', { items })}>
+          <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!total}
+            onClick={() => void run('download')}>
             Скачать
           </Button>
         )}
         {data.kind === 'album' && (
-          <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!items.length}
-            onClick={() => void run('download', { items })}>
+          <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!total}
+            onClick={() => void run('download')}>
             Скачать альбом
           </Button>
         )}
         {data.kind === 'playlist' && (
           <>
-            <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!items.length}
-              onClick={() => void run('download', { items })}>
+            <Button variant="primary" block icon="download" busy={busy === 'download'} disabled={!total || !!busy}
+              onClick={() => void run('download')}>
               Скачать все
             </Button>
-            <Button block icon="playlist" busy={busy === 'playlist'} disabled={!items.length}
-              onClick={() => void run('playlist', { items, new_playlist_name: data.title || 'Плейлист Spotify' })}>
+            <Button block icon="playlist" busy={busy === 'playlist'} disabled={!total || !!busy}
+              onClick={() => void run('playlist', data.title || 'Плейлист Spotify')}>
               Скачать и создать плейлист
             </Button>
           </>

@@ -290,7 +290,7 @@ async def create(
     if not (body.items or body.track_refs or body.album_ref or body.artist_ref):
         raise HTTPException(400, "Нечего скачивать")
     if len(body.items) + len(body.track_refs) > cfg.security.max_download_items:
-        raise HTTPException(422, "Слишком много треков в одной загрузке")
+        raise HTTPException(422, f"Слишком много треков в одной загрузке: максимум {cfg.security.max_download_items}")
     active = (
         await s.execute(
             select(func.count(DownloadItem.id)).where(

@@ -158,12 +158,22 @@ export function ImportPage({ id }: { id: number }) {
   useHubEvent('import', (d) => d.id === id && res.reload(true));
   useHubEvent('reconnect', () => res.reload(true));
   const imp = res.data;
+  // The export-refresh diff stays on the page after the import goes back to running (the sync block hides then).
+  const [syncNotice, setSyncNotice] = useState<string>();
+  useEffect(() => {
+    setSyncNotice(undefined);
+  }, [id]);
   // SSE carries status changes; counters (matching, downloads) are refreshed now and then
   useInterval(() => res.reload(true), imp && ACTIVE.includes(imp.status) ? (imp.status === 'running' ? 10_000 : 4_000) : null);
 
   return (
     <div>
       <PageHeader title="Перенос музыки" sub={imp ? sourceTitle(imp) : undefined} back="/import" />
+      {syncNotice && (
+        <div className="px-4 pb-1 pt-2">
+          <Notice kind="info">{syncNotice}</Notice>
+        </div>
+      )}
       {res.loading ? (
         <Loading />
       ) : res.error || !imp ? (
@@ -185,15 +195,22 @@ export function ImportPage({ id }: { id: number }) {
         <Progress imp={imp} onChange={(r) => res.setData(r)} />
       )}
       {imp && canSyncSpotifyImport(imp) && (
-        <SpotifySyncBlock imp={imp} onChange={(r) => res.setData(r)} />
+        <SpotifySyncBlock imp={imp} onChange={(r) => res.setData(r)} onSynced={(r) => setSyncNotice(syncDiffNotice(r))} />
       )}
     </div>
   );
 }
 
-function SpotifySyncBlock({ imp, onChange }: { imp: ImportOut; onChange: (r: ImportOut) => void }) {
+function SpotifySyncBlock({
+  imp,
+  onChange,
+  onSynced,
+}: {
+  imp: ImportOut;
+  onChange: (r: ImportOut) => void;
+  onSynced: (r: Parameters<typeof syncDiffNotice>[0]) => void;
+}) {
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string>();
   const file = useRef<HTMLInputElement>(null);
   const sync = async (files: File[]) => {
     if (!files.length) return;
@@ -202,7 +219,7 @@ function SpotifySyncBlock({ imp, onChange }: { imp: ImportOut; onChange: (r: Imp
     setBusy(false);
     if (r) {
       onChange(r.import);
-      setNotice(syncDiffNotice(r));
+      onSynced(r);
     }
   };
   return (
@@ -223,7 +240,6 @@ function SpotifySyncBlock({ imp, onChange }: { imp: ImportOut; onChange: (r: Imp
         onClick={() => file.current?.click()}>
         Обновить экспорт
       </Button>
-      {notice && <Notice kind="info">{notice}</Notice>}
     </div>
   );
 }
@@ -271,26 +287,27 @@ function AuthStep({ imp }: { imp: ImportOut }) {
 }
 
 function Preview({ imp, onStarted }: { imp: ImportOut; onStarted: (r: ImportOut) => void }) {
-  const [picked, setPicked] = useState<Set<number>>(() => initialPicked(imp.collections));
-  const knownCollections = useRef(new Set(imp.collections.map((c) => c.id)));
+  // picked and the known collection ids live in one state: the reconcile updater is pure (React StrictMode calls
+  // updaters twice), so new selected collections survive the double invocation.
+  const [selection, setSelection] = useState(() => ({
+    picked: initialPicked(imp.collections),
+    known: new Set(imp.collections.map((c) => c.id)),
+  }));
+  const picked = selection.picked;
   useEffect(() => {
     // After «Обновить экспорт» new selected collections join picked and disappeared ones leave it.
-    setPicked((prev) => {
-      const next = reconcilePicked(prev, imp.collections, knownCollections.current);
-      knownCollections.current = next.known;
-      return next.picked;
-    });
+    setSelection((prev) => reconcilePicked(prev.picked, imp.collections, prev.known));
   }, [imp.collections]);
   const [mode, setMode] = useState<ImportMode>('economy');
   const [albums, setAlbums] = useState(false);
   const [keep, setKeep] = useState(false);
   const [busy, setBusy] = useState(false);
   const toggle = (cid: number, on: boolean) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
+    setSelection((prev) => {
+      const next = new Set(prev.picked);
       if (on) next.add(cid);
       else next.delete(cid);
-      return next;
+      return { ...prev, picked: next };
     });
 
   const st = imp.stats;

@@ -175,7 +175,7 @@ async def test_downloads_over_100_items_get_russian_422(env) -> None:
     items = [{"artist": "Artist", "title": f"Track {i}"} for i in range(101)]
     r = await env["client"].post("/api/downloads", json={"items": items})
     assert r.status_code == 422, r.text
-    assert r.json()["detail"] == "Слишком много треков в одной загрузке"
+    assert r.json()["detail"] == "Слишком много треков в одной загрузке: максимум 100"
 
 
 async def test_new_playlist_name_length_limit(env) -> None:

@@ -201,6 +201,7 @@ async def test_download_quotas_and_rate_limit(hub_env):
             json={"items": [{"artist": "A", "title": "B"}, {"artist": "C", "title": "D"}]},
         )
         assert r.status_code == 422
+        assert r.json()["detail"] == "Слишком много треков в одной загрузке: максимум 1"
         get_settings().cfg.security.max_download_items = 100
         r = await c.post("/api/downloads", json={"items": [{"artist": "A", "title": "B"}]})
         assert r.status_code == 200, r.text
