@@ -30,4 +30,28 @@
 - [x] 5.1 Запустить релевантные backend-тесты (`pytest hub/tests/test_listen.py hub/tests/test_bilibili.py` и затронутые тесты downloads/search/providers) и полный `pytest` (или согласованный набор) без реальной сети; все тесты MUST проходить.
 - [x] 5.2 Запустить `ruff check`, `ruff format --check` и (при наличии/необходимости) `pyright` в `hub`; устранить замечания.
 - [x] 5.3 Проверить обратную совместимость API/клиентов и отсутствие изменений схемы БД: contract-тесты, `openspec validate add-bilibili-and-download-fallback --strict`; убедиться, что Alembic-миграция не требуется и существующие `/api/listen*`, `/api/search*`, `/api/downloads*`, `/app/*` не сломаны (при изменении web — `npm run typecheck`/`npm run build`, хотя UI-код в этом change не обязателен).
-- [ ] 5.4 Провести финальную валидацию советниками через skill `council-validate` по реализованному change и приложить меморандум с вердиктом; исправить блокеры или вынести их в решения владельца до отметки задач выполненными.
+- [x] 5.4 Провести финальную валидацию советниками через skill `council-validate` по реализованному change и приложить меморандум с вердиктом; исправить блокеры или вынести их в решения владельца до отметки задач выполненными.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после двух раундов исправлений).
+
+**Круг 1 (2 советника: backend/listen/Bilibili security и UX/совместимость):** FIX-FIRST, 4 группы блокеров:
+1. Bilibili был включён по умолчанию и участвовал в listening даже вне `sources`, противореча opt-in/ToS-документации; `/api/search/providers` показывал его по умолчанию.
+2. Download-only провайдеры могли опрашиваться/побеждать одновременно со streaming-провайдерами при перестановке `sources` — нарушение порядка «streaming → download-only → preview».
+3. Transient preview залипал в `_choices` после завершения фоновой загрузки download-only; повторный запрос не получал локальный full-файл.
+4. Локальный кэш ключевался только по `ref` — мог переиспользоваться файл другого кандидата/частичный файл; при таймауте/отмене `yt-dlp`/`ffmpeg` cleanup гонялся с продолжающейся записью, поток/процесс не дожидались.
+P2: широкий allowlist `*.akamaized.net`, устаревший docstring `SoulseekCfg`, медленный первый запрос из-за 8-секундного Soulseek fallback.
+
+**Исправления:** коммит `9f731a9` (и предшествующие `f04b63a`, `b1b3c7b`): Bilibili opt-in (`enabled=false` по умолчанию, регистрация только при enabled, в listening — только из `sources`/`download_fallback`, не extra; Soulseek остаётся extra при enabled/health); streaming-этап всегда раньше download-only независимо от перестановки `sources`; transient preview инвалидируется при завершении `_fetching`, повторный запрос выбирает full/локальный файл; локальный кэш ключуется `ref+provider+provider_id` с атомарной готовностью/очисткой частичных; `BilibiliProvider.fetch` корректно останавливает и дожидается `yt-dlp`/`ffmpeg` перед cleanup; CDN allowlist сужен до Bilibili-хостов; документация/дефолты обновлены; добавлены тесты на порядок/opt-in/кэш/таймаут/повтор.
+Также добавлены алиасы (`hub/app/matching/aliases.py`, `b1b3c7b`) для `Melt Downer` ↔ `原子崩し`/`メルトダウナー` и `KISIDA KYODAN` ↔ `岸田教団` — Bilibili-поиск по каталожному названию находит полные re-upload'ы.
+
+**Re-check (независимый советник):** PASS — все 4 группы блокеров закрыты, targeted/full тесты зелёные.
+
+**Решения владельца:** (1) Bilibili — неофициальный opt-in источник с ToS-предупреждением, включается `bilibili.enabled: true` + добавлением в `sources`; (2) `Melt Downer`/`原子崩し` и artist-алиасы внесены явным расширяемым словарём; (3) при недоступности Bilibili/Soulseek — Deezer preview только при наличии `preview_url`, иначе русская ошибка; (4) `full=1` не отдаёт preview; (5) первый запрос может занимать несколько секунд из-за bounded download-only бюджета (20с foreground / 8с prefetch).
+
+**Доказательства:** `pyright` 0; `ruff check`/`format --check` чисто; `pytest -q -n 4` → **1512 passed / 99 skipped**; `openspec validate add-bilibili-and-download-fallback --strict` valid; живая проверка на инстансе: `/api/listen?ref=dz:4344725962` → `kind=full`, `provider=bilibili`, `BV1f3ph61EZA`, `duration_s=208`, локальная копия m4a, `/api/listen/stream` → 206 `audio/mp4`; Soulseek: аккаунт `weaverwni8ic` зарегистрирован, slskd healthy, `state=ready`, probe 662 matches, но искомый новый сингл пиры пока не раздают (0 результатов); Bilibili поиск с cookies + playurl DASH fallback скачал полный трек (~5с, 207.958с, AAC LC 48kHz). Task ids: pass 1 — `task_3882ca6d5c4b`, `task_f2d968a93`; fix — `task_b632f7cec09a`; re-check — `task_41a354650172`.
+
+**Уверенность:** высокая (код/тесты/живой инстанс). Остаточные риски: Bilibili API/CDN периодически отдаёт 412/403/567 (обрабатывается cookies/retry/playurl fallback, но нестабильность источника сохраняется), ToS/авторские права неофициальных re-upload'ов, Soulseek зависит от пиров.
+
+**Ростер:** 2 советника (pass 1) + 1 re-check; фолбэков не было.
