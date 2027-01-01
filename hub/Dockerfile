@@ -8,6 +8,14 @@ RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
+# --- Admin panel ---------------------------------------------------------------------------
+FROM node:22.20.0-bookworm-slim AS admin
+WORKDIR /src/admin
+COPY admin/package.json admin/package-lock.json* ./
+RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+COPY admin/ ./
+RUN npm run build
+
 # --- Deno (JS runtime yt-dlp needs for YouTube) --------------------------------------------
 FROM denoland/deno:bin-2.9.8 AS deno
 
@@ -34,5 +42,6 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY hub/ ./
 RUN rm -rf /app/.venv /app/data && uv sync --frozen --no-dev
 COPY --from=web /src/hub/app/static /app/app/static
+COPY --from=admin /src/hub/app/admin_static /app/app/admin_static
 EXPOSE 8080
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]

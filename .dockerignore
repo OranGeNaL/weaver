@@ -6,6 +6,7 @@
 **/.ruff_cache
 hub/data
 hub/app/static
+hub/app/admin_static
 web/dist
 eval
 data
