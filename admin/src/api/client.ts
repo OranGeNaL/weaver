@@ -1,11 +1,28 @@
 import type {
+  AdminOidcProviderDeleteIn,
+  AdminOidcProviderHistoryOut,
+  AdminOidcProviderIn,
   AdminSettingsHistoryOut,
   AdminSettingsOut,
   AdminSettingsRollbackIn,
   AdminSettingsUpdateIn,
+  AdminUserDetailOut,
+  AdminUsersOut,
+  InsightsListeningOut,
+  InsightsMapOut,
+  InsightsMixOut,
+  InsightsMixRow,
+  InsightsTasteOut,
+  InsightsTasteTracksOut,
+  InsightsWaveOut,
+  InsightsWavesOut,
+  InviteIn,
+  InviteOut,
   LoginIn,
   MeOut,
+  OidcProvidersOut,
   OkOut,
+  TasteModel,
 } from './types';
 
 export class ApiError extends Error {
@@ -82,6 +99,15 @@ export async function request<T>(method: string, path: string, options: RequestO
   return (await response.json()) as T;
 }
 
+function withQuery(path: string, params: Record<string, string | number | undefined | null>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
 export const api = {
   login: (body: LoginIn) => request<MeOut>('POST', '/api/auth/login', { body }),
   me: () => request<MeOut>('GET', '/api/auth/me'),
@@ -96,6 +122,38 @@ export const api = {
   },
   rollback: (body: AdminSettingsRollbackIn) =>
     request<AdminSettingsOut>('POST', '/api/admin/settings/rollback', { body }),
+  adminUsers: () => request<AdminUsersOut>('GET', '/api/admin/users'),
+  adminUser: (id: number) => request<AdminUserDetailOut>('GET', `/api/admin/users/${id}`),
+  invites: () => request<InviteOut[]>('GET', '/api/admin/invites'),
+  createInvite: (body: InviteIn) => request<InviteOut>('POST', '/api/admin/invites', { body }),
+  deleteInvite: (id: number) => request<OkOut>('DELETE', `/api/admin/invites/${id}`),
+  getUserListening: (id: number, params: { from?: string; to?: string } = {}) =>
+    request<InsightsListeningOut>('GET', withQuery(`/api/admin/users/${id}/listening`, params)),
+  getUserTaste: (id: number, model: TasteModel = 'v2') =>
+    request<InsightsTasteOut>('GET', withQuery(`/api/admin/users/${id}/taste`, { model })),
+  getUserTasteTracks: (
+    id: number,
+    params: { model?: TasteModel; filter?: string; q?: string; sort?: string; limit?: number; offset?: number } = {},
+  ) => request<InsightsTasteTracksOut>('GET', withQuery(`/api/admin/users/${id}/taste/tracks`, params)),
+  getUserMap: (
+    id: number,
+    params: { model?: TasteModel; basis?: string; mix?: string | number; wave?: string } = {},
+  ) => request<InsightsMapOut>('GET', withQuery(`/api/admin/users/${id}/taste/map`, params)),
+  getUserMixes: (id: number) => request<InsightsMixRow[]>('GET', withQuery(`/api/admin/users/${id}/mixes`, { limit: 30 })),
+  getMix: (id: number) => request<InsightsMixOut>('GET', `/api/admin/mixes/${id}`),
+  getUserWaves: (id: number, params: { limit?: number; offset?: number } = {}) =>
+    request<InsightsWavesOut>('GET', withQuery(`/api/admin/users/${id}/waves`, params)),
+  getWave: (sessionId: string) => request<InsightsWaveOut>('GET', `/api/admin/waves/${encodeURIComponent(sessionId)}`),
+  getOidcProviders: () => request<OidcProvidersOut>('GET', '/api/admin/oidc/providers'),
+  putOidcProvider: (name: string, body: AdminOidcProviderIn) =>
+    request<OidcProvidersOut>('PUT', `/api/admin/oidc/providers/${encodeURIComponent(name)}`, { body }),
+  deleteOidcProvider: (name: string, body: AdminOidcProviderDeleteIn) =>
+    request<OidcProvidersOut>('DELETE', `/api/admin/oidc/providers/${encodeURIComponent(name)}`, { body }),
+  getOidcHistory: (limit = 50, before?: number) =>
+    request<AdminOidcProviderHistoryOut[]>(
+      'GET',
+      withQuery('/api/admin/oidc/providers/history', { limit, before }),
+    ),
 };
 
 export function errorMessage(error: unknown): string {
