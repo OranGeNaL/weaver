@@ -53,6 +53,24 @@ class SoulseekCfg(BaseModel):
     parallel_transfers: int = Field(default=3, ge=1, le=12)
 
 
+class BilibiliCfg(BaseModel):
+    """Bilibili: бесплатный неофициальный источник пользовательских re-upload'ов. Только download-only
+    (`streams=false`): поиск идёт через публичный web API, аудио скачивается через yt-dlp в локальную копию."""
+
+    enabled: bool = True
+    domains: list[str] = ["api.bilibili.com", "www.bilibili.com"]
+    rate_per_sec: float = Field(default=1.0, gt=0)
+    search_timeout_s: float = Field(default=8.0, ge=1, le=30)
+    download_timeout_s: float = Field(default=120.0, ge=5, le=600)
+    cache_ttl_s: int = Field(default=600, ge=0, le=86400)
+    max_search_results: int = Field(default=20, ge=1, le=50)
+    max_response_bytes: int = Field(default=2 * 1024 * 1024, ge=1024)
+    min_duration_s: int = Field(default=60, ge=0, le=600)
+    max_duration_s: int = Field(default=15 * 60, ge=60, le=3600)
+    audio_format: Literal["m4a", "mp3"] = "m4a"
+    max_file_mb: int = Field(default=200, ge=1, le=1000)
+
+
 class YtdlpCfg(BaseModel):
     prefer_original_codec: bool = True
     search_prefix: str = "ytsearch5:"
@@ -250,6 +268,7 @@ class AppConfig(BaseModel):
     hitmoz: HitmozCfg = HitmozCfg()
     hitmos_fm: HitmosFmCfg = HitmosFmCfg()
     soulseek: SoulseekCfg = SoulseekCfg()
+    bilibili: BilibiliCfg = BilibiliCfg()
     ytdlp: YtdlpCfg = YtdlpCfg()
     matching: MatchingCfg = MatchingCfg()
     postcheck: PostcheckCfg = PostcheckCfg()

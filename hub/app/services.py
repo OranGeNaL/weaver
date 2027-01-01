@@ -31,6 +31,7 @@ class Services:
         from app.catalog.deezer import DeezerClient
         from app.catalog.hitmoz_catalog import HitmozCatalog
         from app.catalog.musicbrainz import MusicBrainzClient
+        from app.providers.bilibili import BilibiliProvider
         from app.providers.hitmos_fm import HitmosFmProvider
         from app.providers.hitmoz import HitmozProvider
         from app.providers.reuploads import SoundcloudProvider, YtReuploadProvider
@@ -50,10 +51,15 @@ class Services:
         if settings.soulseek_enabled:
             from app.providers.soulseek import SoulseekProvider
 
-            # not in `sources`: library downloads try it first (`jobs.downloads`), listening never does
+            # not in `sources`: library downloads try it first (`jobs.downloads`), listening uses it as a
+            # download-only fallback after streaming sources (app.listen)
             self.providers["soulseek"] = SoulseekProvider(
                 settings.slskd_url, settings.slskd_api_key, settings.slskd_download_dir, cfg.soulseek
             )
+        if cfg.bilibili.enabled:
+            # download-only source (streams=False): in `sources` it is placed after the streaming providers;
+            # listening also tries it as an extra download-only fallback when enabled
+            self.providers["bilibili"] = BilibiliProvider(cfg.bilibili)
         self.deezer = DeezerClient(cfg.catalog)
         self.hitmoz_catalog = HitmozCatalog(hitmoz)
         self.musicbrainz = MusicBrainzClient(cfg.catalog)
