@@ -71,16 +71,62 @@ over `config.yaml` and model defaults; `config.yaml` and `.env` are never writte
 
 | Method | Path | Body → Response |
 |---|---|---|
-| GET | `/api/admin/settings` | → `AdminSettingsOut {revision, settings: [AdminSettingOut]}`. Each item: `key`, `group`, `title`, `description`, `value` (effective), `default_value`, `config_value`, `source` (`default`/`config`/`override`), `applies` (`runtime`/`restart`), `updated_at`, `updated_by` |
+| GET | `/api/admin/settings` | → `AdminSettingsOut {revision, sections: [{id, title}], settings: [AdminSettingOut]}`. `sections` is the ordered list of settings sections (`sources` «Источники», `catalog` «Каталог», `matching` «Поиск и сопоставление», `downloads` «Загрузки», `library` «Библиотека», `mixes` «Миксы и рекомендации», `analytics` «Аналитика», `jobs` «Задачи»). Each item: `key`, `group`, `section`, `title`, `description`, `value` (effective), `default_value`, `config_value`, `source` (`default`/`config`/`override`), `applies` (`runtime`/`restart`), `updated_at`, `updated_by` |
 | PUT | `/api/admin/settings` | `AdminSettingsUpdateIn {revision, changes: {key: value \| null}, comment?}` → `AdminSettingsOut`. `null` resets the override to `config.yaml`/model default. Atomic batch; unknown/forbidden key or invalid value → `422`; stale `revision` → `409` |
 | GET | `/api/admin/settings/history?limit=50&before=` | → `[AdminSettingsHistoryOut]` newest first (`limit` 1…200): `revision`, `created_at`, `action` (`set`/`reset`/`rollback`), `changes [{key, old_value, new_value}]`, `actor {id, username}`, `comment`; history is append-only |
 | POST | `/api/admin/settings/rollback` | `AdminSettingsRollbackIn {revision, to_revision, comment?}` → `AdminSettingsOut`. Restores the overrides snapshot of `to_revision` as a new revision (`action=rollback`); unknown `to_revision` → `404`, stale `revision` → `409`, invalid result → `422` |
+
+`section` and `sections` are additive: existing fields (`group`, `key`, `value`, `source`, `applies`, `updated_at`,
+`updated_by`, `revision`) are unchanged. The admin SPA at `/admin/` uses hash routes (`#/settings/<section>`,
+`#/settings/history`, `#/users`, `#/users/<id>?tab=…`, `#/oidc`), shows one settings section at a time and filters
+titles, descriptions, keys, groups and sections client-side; the settings screen and users/invites screens use the
+existing `/api/admin/users*`, `/api/admin/invites*` and `/api/admin/insights/*` endpoints without new user APIs.
 
 `applies = runtime` settings take effect immediately in `get_settings().cfg` after commit (background work reads
 them on its next cycle). `applies = restart` settings (`jobs.workers`, `library.backup_hour`, provider/catalog
 parameters such as `hitmoz.domains`, `ytdlp.*`, `soulseek.*`, `catalog.*`) are saved and returned with source
 `override`, but actually apply only after restarting the Hub; the admin UI warns about this. Loaded overrides are
-applied at startup after migrations and before services/workers start.
+applied at startup after migrations and before services/workers start; the OIDC DB overlay is re-applied after every
+settings commit/rollback so changing a normal setting never drops admin-managed OIDC providers.
+
+## Admin OIDC providers (only `is_admin`, otherwise `403`)
+
+Admin-managed OIDC providers live in separate Postgres tables (`oidc_providers`, `oidc_providers_state`,
+`oidc_provider_history`) created by the Alembic migration `oidc providers and audit`. They require the existing
+`hm_session` cookie + `is_admin` from the DB, answer JSON with `Cache-Control: no-store`, and `PUT`/`DELETE` require
+`Content-Type: application/json` and reject a foreign `Origin` with `403`. `401` no session, `403` not an admin or
+`must_change_password`, `415` non-JSON body, `404` deleting a provider with no override, `409` stale `revision`,
+`422` validation error — all errors are `{"detail": "<русское сообщение>"}`.
+
+| Method | Path | Body → Response |
+|---|---|---|
+| GET | `/api/admin/oidc/providers` | → `OidcProvidersOut {revision, providers: [AdminOidcProviderOut]}` sorted by `name`. Each item: `name`, `title`, `issuer`, `client_id`, `scopes`, `enabled`, `discovery_url`, `has_secret`, `source` (`config` — only `config.yaml`, `override` — row in DB), `valid`, `error` (Russian reason for a damaged row), `updated_at`, `updated_by`. No secret material (neither plaintext nor ciphertext) is ever returned |
+| PUT | `/api/admin/oidc/providers/{name}` | `AdminOidcProviderIn {revision, title?, issuer, client_id, scopes?, enabled?, discovery_url?, client_secret?, clear_secret?, comment?}` → `OidcProvidersOut` with the new revision. Creates an override (`create`) or updates it (`update`); `name` must match `^[a-z0-9][a-z0-9_-]{0,31}$`, `google` and reserved names are forbidden. Upsert is atomic with `SELECT … FOR UPDATE` on the singleton state row; stale `revision` → `409` with no changes |
+| DELETE | `/api/admin/oidc/providers/{name}` | `AdminOidcProviderDeleteIn {revision, comment?}` → `OidcProvidersOut`. Removes the DB override; a same-name `config.yaml` provider becomes effective again, otherwise the provider disappears. Deleting a provider without an override → `404` |
+| GET | `/api/admin/oidc/providers/history?limit=50&before=` | → `[AdminOidcProviderHistoryOut]` newest first (`limit` 1…200, `before` revision): `revision`, `created_at`, `action` (`create`/`update`/`delete`), `provider_name`, `changes` (only non-secret fields), `secret_action` (`set`/`cleared`/`kept`), `actor {id, username}`, `comment`. Append-only; no secrets or ciphertext in changes or snapshots |
+
+**Write-only secret:** `client_secret` is accepted only on `PUT`; it is encrypted with Fernet (`HUB_SECRET_KEY`) and
+stored only as `client_secret_enc`. It is never returned by `GET`, never written to history/snapshots/logs. Omitting
+`client_secret`, passing `null` or an empty string keeps the previous effective secret (for a first override over a
+`config.yaml` provider the effective secret is copied — ciphertext as-is, plaintext encrypted). `clear_secret: true`
+explicitly clears the secret and is mutually exclusive with a non-empty `client_secret` (`422`). `has_secret` is
+computed without decrypting; an undecryptable ciphertext (changed `HUB_SECRET_KEY`) keeps `has_secret: true`, skips
+the provider at sign-in with a warning, and can be replaced through the form.
+
+**Validation** is performed before saving without any network discovery call (`422`): `issuer` is a required absolute
+`http(s)` URL ≤512 chars with no spaces (stored with trailing `/` trimmed); `discovery_url` is empty or a valid
+absolute `http(s)` URL ≤512; `client_id` non-empty ≤512; `title` ≤128; `scopes` is a non-empty list of non-empty
+whitespace-free strings (default `openid email profile`, `openid` required); `client_secret` ≤4096; `comment` ≤500.
+
+**Priority and runtime:** effective providers = DB override > same-name `oidc.providers` from `config.yaml` >
+built-in Google (`GOOGLE_CLIENT_ID`, name `google` reserved). A DB row fully replaces the same-name `config.yaml`
+provider (including `enabled` and secret); `enabled = false` keeps it listed in admin but removes it from
+`/api/auth/options` and OIDC sign-in. `config.yaml` and `.env` are never modified. After every successful commit the
+effective `Settings.cfg` is refreshed and the in-memory discovery/JWKS caches are cleared, so `/api/auth/options` and
+OIDC start/callback see the change without restarting the Hub; changed `issuer`/`discovery_url` never reuse stale
+discovery endpoints. Empty tables preserve the current `config.yaml`/built-in behavior. A damaged DB row is skipped
+for sign-in/options with a warning (no secret in the log) while other providers keep working; admin `GET` shows it
+with `valid: false` and a Russian `error` so it can be fixed or deleted.
 
 ## Admin insights (INSIGHTS.md 7; only `is_admin`, otherwise `403`)
 

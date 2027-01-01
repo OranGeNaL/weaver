@@ -204,11 +204,17 @@ class AdminUserDetailOut(AdminUserOut):
     recent_downloads: list[AdminDownloadOut] = []
 
 
+class AdminSectionOut(BaseModel):
+    id: str
+    title: str
+
+
 class AdminSettingOut(BaseModel):
     """One allowlisted instance setting with its effective/default/config values and change metadata."""
 
     key: str
     group: str
+    section: str
     title: str
     description: str = ""
     value: Any
@@ -222,6 +228,7 @@ class AdminSettingOut(BaseModel):
 
 class AdminSettingsOut(BaseModel):
     revision: int
+    sections: list[AdminSectionOut] = []
     settings: list[AdminSettingOut]
 
 
@@ -253,6 +260,58 @@ class AdminSettingsHistoryOut(BaseModel):
     created_at: datetime
     action: Literal["set", "reset", "rollback"]
     changes: list[AdminSettingsChangeOut]
+    actor: AdminSettingsActorOut
+    comment: str | None = None
+
+
+class AdminOidcProviderOut(BaseModel):
+    """An effective OIDC provider without any secret material."""
+
+    name: str
+    title: str = ""
+    issuer: str
+    client_id: str
+    scopes: list[str]
+    enabled: bool
+    discovery_url: str = ""
+    has_secret: bool = False
+    source: Literal["config", "override"]
+    valid: bool = True
+    error: str | None = None
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class OidcProvidersOut(BaseModel):
+    revision: int
+    providers: list[AdminOidcProviderOut]
+
+
+class AdminOidcProviderIn(BaseModel):
+    revision: int = Field(ge=0)
+    title: str | None = None
+    issuer: str = ""
+    client_id: str = ""
+    scopes: list[str] | None = None
+    enabled: bool = True
+    discovery_url: str | None = None
+    client_secret: str | None = None
+    clear_secret: bool = False
+    comment: str | None = None
+
+
+class AdminOidcProviderDeleteIn(BaseModel):
+    revision: int = Field(ge=0)
+    comment: str | None = None
+
+
+class AdminOidcProviderHistoryOut(BaseModel):
+    revision: int
+    created_at: datetime
+    action: Literal["create", "update", "delete"]
+    provider_name: str
+    changes: dict[str, Any] = {}
+    secret_action: Literal["set", "cleared", "kept"]
     actor: AdminSettingsActorOut
     comment: str | None = None
 

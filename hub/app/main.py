@@ -62,10 +62,11 @@ async def lifespan(app: FastAPI):
     await db.ensure_search_locale()
     await asyncio.to_thread(db.run_migrations)
 
-    from app import instance_settings
+    from app import instance_settings, oidc_providers
 
     try:
         await instance_settings.refresh_settings_from_db(s)
+        await oidc_providers.refresh_oidc_providers_from_db()
     except Exception:
         log.exception("не удалось загрузить настройки инстанса из БД")
 
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     from app.api import (
         admin,
+        admin_oidc,
         admin_settings,
         auth,
         catalog,
@@ -162,7 +164,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
         """Admin settings errors stay Russian `{"detail": "<строка>"}`; other endpoints keep their format."""
-        if request.url.path.startswith("/api/admin/settings"):
+        if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc")):
             return JSONResponse(status_code=422, content={"detail": "Неверные данные запроса"})
         return await request_validation_exception_handler(request, exc)
 
@@ -185,6 +187,7 @@ def create_app() -> FastAPI:
         system.router,
         admin.router,
         admin_settings.router,
+        admin_oidc.router,
         insights.router,
     ):
         app.include_router(r)
@@ -203,7 +206,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def admin_settings_no_store(request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/api/admin/settings"):
+        if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

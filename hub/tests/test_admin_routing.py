@@ -131,7 +131,14 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
     engine = sa.create_engine(url)
     try:
         command.upgrade(cfg, "head")
+        # The newest head is the OIDC providers migration; -1 drops only its three tables.
+        command.downgrade(cfg, "-1")
+        tables = set(inspect(engine).get_table_names())
+        assert not {"oidc_providers", "oidc_providers_state", "oidc_provider_history"} & tables
+        assert {"instance_settings_state", "instance_settings_overrides", "instance_settings_history"} <= tables
+        command.upgrade(cfg, "head")
         # The merge revision m4a7d2e9c1b3 has two parents; a relative -1 walk is ambiguous by design.
+        command.downgrade(cfg, "m4a7d2e9c1b3")
         with pytest.raises(CommandError, match="Ambiguous walk"):
             command.downgrade(cfg, "-1")
         # The documented rollback command targets the common base explicitly and reverts both branches.
@@ -167,11 +174,17 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
         command.upgrade(cfg, "head")
         tables = set(inspect(engine).get_table_names())
         assert {"instance_settings_state", "instance_settings_overrides", "instance_settings_history"} <= tables
+        assert {"oidc_providers", "oidc_providers_state", "oidc_provider_history"} <= tables
         with engine.connect() as conn:
             row = conn.execute(sa.text("SELECT id, revision FROM instance_settings_state ORDER BY id")).all()
         assert row == [(1, 0)]
+        with engine.connect() as conn:
+            oidc_row = conn.execute(sa.text("SELECT id, revision FROM oidc_providers_state ORDER BY id")).all()
+        assert oidc_row == [(1, 0)]
         names = {index["name"] for index in inspect(engine).get_indexes("instance_settings_history")}
         assert "ix_instance_settings_history_revision" in names
+        oidc_names = {index["name"] for index in inspect(engine).get_indexes("oidc_provider_history")}
+        assert "ix_oidc_provider_history_revision" in oidc_names
 
         # existing tables are untouched: a repeated upgrade is a no-op
         command.upgrade(cfg, "head")

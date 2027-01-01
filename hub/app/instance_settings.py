@@ -66,16 +66,58 @@ class SettingsNotFoundError(SettingsError):
 
 
 @dataclass(frozen=True)
+class SectionSpec:
+    id: str
+    title: str
+
+
+@dataclass(frozen=True)
 class FieldSpec:
     key: str
     group: str
+    section: str
     title: str
     description: str
     applies: Applies
 
 
+SECTIONS: tuple[SectionSpec, ...] = (
+    SectionSpec("sources", "Источники"),
+    SectionSpec("catalog", "Каталог"),
+    SectionSpec("matching", "Поиск и сопоставление"),
+    SectionSpec("downloads", "Загрузки"),
+    SectionSpec("library", "Библиотека"),
+    SectionSpec("mixes", "Миксы и рекомендации"),
+    SectionSpec("analytics", "Аналитика"),
+    SectionSpec("jobs", "Задачи"),
+)
+SECTION_IDS = frozenset(section.id for section in SECTIONS)
+GROUP_SECTION: dict[str, str] = {
+    "sources": "sources",
+    "hitmoz": "sources",
+    "hitmos_fm": "sources",
+    "soulseek": "sources",
+    "ytdlp": "sources",
+    "catalog": "catalog",
+    "matching": "matching",
+    "uploads": "downloads",
+    "postcheck": "downloads",
+    "library": "library",
+    "mixes": "mixes",
+    "analytics": "analytics",
+    "jobs": "jobs",
+}
+
+
 def _field(key: str, group: str, title: str, description: str = "", applies: Applies = "runtime") -> FieldSpec:
-    return FieldSpec(key=key, group=group, title=title, description=description, applies=applies)
+    return FieldSpec(
+        key=key,
+        group=group,
+        section=GROUP_SECTION[group],
+        title=title,
+        description=description,
+        applies=applies,
+    )
 
 
 # Explicit allowlist: new `AppConfig` fields never become writable automatically. `oidc.*` and every `Settings`
@@ -235,6 +277,7 @@ ALLOWED_KEYS = frozenset(FIELD_BY_KEY)
 class SettingView:
     key: str
     group: str
+    section: str
     title: str
     description: str
     value: Any
@@ -250,6 +293,7 @@ class SettingView:
 class SettingsSnapshot:
     revision: int
     settings: list[SettingView]
+    sections: list[SectionSpec]
 
 
 @dataclass(frozen=True)
@@ -532,6 +576,7 @@ async def get_settings_snapshot(s: AsyncSession, settings: Settings | None = Non
             SettingView(
                 key=field.key,
                 group=field.group,
+                section=field.section,
                 title=field.title,
                 description=field.description,
                 value=to_jsonable_python(_get_path(effective, parts)),
@@ -543,7 +588,7 @@ async def get_settings_snapshot(s: AsyncSession, settings: Settings | None = Non
                 updated_by=usernames.get(row.updated_by) if row is not None and row.updated_by is not None else None,
             )
         )
-    return SettingsSnapshot(revision=revision, settings=items)
+    return SettingsSnapshot(revision=revision, settings=items, sections=list(SECTIONS))
 
 
 async def get_history(s: AsyncSession, *, limit: int = 50, before: int | None = None) -> list[HistoryView]:
@@ -641,11 +686,20 @@ def _clean_comment(comment: str | None) -> str | None:
     return value
 
 
-def _apply_effective(cfg: AppConfig, settings: Settings) -> None:
+async def _apply_effective(cfg: AppConfig, settings: Settings, s: AsyncSession) -> AppConfig:
+    """Apply `cfg` with the OIDC DB overlay (local import avoids a circular dependency)."""
     try:
-        settings.cfg = cfg
+        from app import oidc_providers
+
+        effective = await oidc_providers.merge_into_cfg(s, cfg)
+    except Exception:
+        log.exception("не удалось применить OIDC-провайдеры; используются настройки из config.yaml")
+        effective = cfg
+    try:
+        settings.cfg = effective
     except Exception:  # pragma: no cover - defensive: the assignment itself never raises
         log.exception("не удалось применить эффективные настройки инстанса")
+    return effective
 
 
 async def refresh_settings_from_db(settings: Settings | None = None, s: AsyncSession | None = None) -> AppConfig:
@@ -653,14 +707,12 @@ async def refresh_settings_from_db(settings: Settings | None = None, s: AsyncSes
     settings = settings or get_settings()
     if s is not None:
         cfg, _rows = await _effective_config_for_session(s, settings)
-        _apply_effective(cfg, settings)
-        return cfg
+        return await _apply_effective(cfg, settings, s)
     from app.db import session_scope
 
     async with session_scope() as session:
         cfg, _rows = await _effective_config_for_session(session, settings)
-        _apply_effective(cfg, settings)
-        return cfg
+        return await _apply_effective(cfg, settings, session)
 
 
 async def update_settings(
@@ -735,7 +787,7 @@ async def update_settings(
     )
     await s.flush()
     await s.commit()
-    _apply_effective(after_cfg, settings)
+    await _apply_effective(after_cfg, settings, s)
     log.info(
         "instance settings updated: revision=%s actor=%s action=%s keys=%s",
         new_revision,
@@ -819,7 +871,7 @@ async def rollback_settings(
     )
     await s.flush()
     await s.commit()
-    _apply_effective(after_cfg, settings)
+    await _apply_effective(after_cfg, settings, s)
     log.info(
         "instance settings rolled back: revision=%s to=%s actor=%s keys=%s",
         new_revision,

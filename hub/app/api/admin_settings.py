@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import instance_settings
 from app.api.schemas import (
+    AdminSectionOut,
     AdminSettingOut,
     AdminSettingsActorOut,
     AdminSettingsChangeOut,
@@ -53,10 +54,12 @@ def _guard_state_change(request: Request) -> None:
 def _settings_out(snapshot: instance_settings.SettingsSnapshot) -> AdminSettingsOut:
     return AdminSettingsOut(
         revision=snapshot.revision,
+        sections=[AdminSectionOut(id=section.id, title=section.title) for section in snapshot.sections],
         settings=[
             AdminSettingOut(
                 key=item.key,
                 group=item.group,
+                section=item.section,
                 title=item.title,
                 description=item.description,
                 value=item.value,

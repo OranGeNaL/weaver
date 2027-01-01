@@ -222,9 +222,58 @@ async def test_get_returns_allowlist_with_sources_and_metadata(env):
     assert items["mixes.size"]["applies"] == "runtime"
     assert items["uploads.max_file_mb"]["source"] == "default"
 
+    assert body["sections"] == [
+        {"id": "sources", "title": "Источники"},
+        {"id": "catalog", "title": "Каталог"},
+        {"id": "matching", "title": "Поиск и сопоставление"},
+        {"id": "downloads", "title": "Загрузки"},
+        {"id": "library", "title": "Библиотека"},
+        {"id": "mixes", "title": "Миксы и рекомендации"},
+        {"id": "analytics", "title": "Аналитика"},
+        {"id": "jobs", "title": "Задачи"},
+    ]
+    section_ids = {section["id"] for section in body["sections"]}
+    assert len(section_ids) == len(body["sections"])
+    for item in body["settings"]:
+        assert item["section"] in section_ids
+        assert item["group"]
+    assert items["sources.ru"]["section"] == "sources"
+    assert items["hitmoz.domains"]["section"] == "sources"
+    assert items["soulseek.format"]["section"] == "sources"
+    assert items["ytdlp.search_prefix"]["section"] == "sources"
+    assert items["catalog.ttl_search_s"]["section"] == "catalog"
+    assert items["matching.auto_threshold"]["section"] == "matching"
+    assert items["uploads.max_file_mb"]["section"] == "downloads"
+    assert items["postcheck.silence_warn_s"]["section"] == "downloads"
+    assert items["library.trash_days"]["section"] == "library"
+    assert items["mixes.size"]["section"] == "mixes"
+    assert items["analytics.exclude_users"]["section"] == "analytics"
+    assert items["jobs.workers"]["section"] == "jobs"
+    assert items["matching.auto_threshold"]["group"] == "matching"
+
     text = r.text
     assert OIDC_SECRET not in text and SMTP_SECRET not in text and LLM_SECRET not in text
     assert "oidc.providers" not in text and "database_url" not in text
+
+
+def test_all_fields_have_known_section_and_stable_order():
+    from app import instance_settings
+
+    section_ids = [section.id for section in instance_settings.SECTIONS]
+    assert section_ids == [
+        "sources",
+        "catalog",
+        "matching",
+        "downloads",
+        "library",
+        "mixes",
+        "analytics",
+        "jobs",
+    ]
+    assert all(section.title for section in instance_settings.SECTIONS)
+    for field in instance_settings.FIELDS:
+        assert field.section in section_ids, field.key
+        assert field.group in instance_settings.GROUP_SECTION
 
 
 async def test_put_rejects_forbidden_keys_and_preserves_state(env):
@@ -296,7 +345,9 @@ async def test_runtime_apply_reset_persistence_and_files_untouched(env, monkeypa
     assert r.headers["cache-control"] == "no-store"
     body = r.json()
     assert body["revision"] == 1
+    assert [section["id"] for section in body["sections"]][:2] == ["sources", "catalog"]
     items = by_key(body)
+    assert items["matching.auto_threshold"]["section"] == "matching"
     assert items["matching.auto_threshold"]["value"] == 0.85
     assert items["matching.auto_threshold"]["source"] == "override"
     assert items["matching.auto_threshold"]["updated_by"] == "admin"
