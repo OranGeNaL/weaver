@@ -1,4 +1,4 @@
-"""Shared helpers of the embedder tests: synthetic audio, the app with its lifespan, draining the queue."""
+"""Shared helpers of the embedder tests: synthetic audio and the app with its lifespan."""
 
 import io
 import wave
@@ -36,17 +36,3 @@ async def running(settings: Settings, factory=None):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://embedder") as c:
             c.app, c.model = app, model
             yield c
-
-
-async def drain(c) -> None:
-    """Run the queue to the end, batch by batch (the background worker is off in tests)."""
-    while await c.app.state.worker.step():
-        pass
-
-
-def store_vectors(store, vectors: dict[str, list[float]], model="fake"):
-    """Seed synthetic geometry without audio decoding or model loading."""
-    store.enqueue([(k, "path", k) for k in vectors], force=True, model=model)
-    store.claim(len(vectors))
-    for key, vector in vectors.items():
-        store.finish(key, np.asarray(vector, dtype=np.float32), model, 1.0)

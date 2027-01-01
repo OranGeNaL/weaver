@@ -16,9 +16,18 @@ def tones() -> dict[str, bytes]:
 def settings(tmp_path: Path) -> Settings:
     (tmp_path / "music").mkdir()
     return Settings(
-        data_dir=tmp_path / "data", models_dir=tmp_path / "models", music_root=tmp_path / "music", token="",
-        model="fake", device="cpu", batch=8, clip_s=1.0, downloads=4, max_download_mb=1, download_timeout_s=1,
-        max_attempts=3, retry_s=0, idle_unload_s=0, poll_s=0.01, disable_worker=True,
+        models_dir=tmp_path / "models",
+        music_root=tmp_path / "music",
+        token="",
+        model="fake",
+        device="cpu",
+        batch=8,
+        clip_s=1.0,
+        downloads=4,
+        max_download_mb=1,
+        download_timeout_s=1,
+        idle_unload_s=0,
+        poll_s=0.01,
     )
 
 
