@@ -29,7 +29,7 @@ beforeEach(() => {
     location: { href: 'https://hub.test/#/library', hash: '#/library' },
     dispatchEvent: () => true,
     addEventListener: () => undefined,
-    HomeMusicAndroid: {
+    WeaverAndroid: {
       playQueue: (items: string) => {
         queued = JSON.parse(items) as Payload[];
       },

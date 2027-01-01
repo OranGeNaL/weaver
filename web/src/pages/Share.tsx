@@ -12,7 +12,7 @@ type Phase = { kind: 'working'; text: string } | { kind: 'empty' } | { kind: 'er
 let running: Promise<void> | null = null;
 
 /**
- * Android "Share" → HomeMusic. The service worker stored the shared payload in IndexedDB and redirected here:
+ * Android "Share" → Weaver. The service worker stored the shared payload in IndexedDB and redirected here:
  * images, text / link → a new assistant chat with them ready to send, audio → upload form.
  */
 export function SharePage() {
@@ -65,7 +65,7 @@ export function SharePage() {
           <p className="text-muted">{phase.text}</p>
         </div>
       ) : phase.kind === 'empty' ? (
-        <Empty icon="sparkle" title="Нечего обрабатывать" text="Поделитесь скриншотом, аудиофайлом или ссылкой из другого приложения и выберите HomeMusic.">
+        <Empty icon="sparkle" title="Нечего обрабатывать" text="Поделитесь скриншотом, аудиофайлом или ссылкой из другого приложения и выберите Weaver.">
           <Button small onClick={() => navigate('/assistant', { replace: true })}>
             К ассистенту
           </Button>

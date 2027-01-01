@@ -15,7 +15,7 @@ const BUILD_ID = new Date().toISOString().replace(/[-:.TZ]/g, '');
 
 function buildId(): Plugin {
   return {
-    name: 'homemusic-build-id',
+    name: 'weaver-build-id',
     apply: 'build',
     transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'hm-build', content: BUILD_ID }, injectTo: 'head' }],
     closeBundle() {

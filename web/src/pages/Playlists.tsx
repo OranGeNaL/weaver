@@ -36,8 +36,8 @@ export function PlaylistsPage() {
       </form>
       <p className="px-4 pb-2 text-xs text-muted">
         {STANDALONE
-          ? 'Плейлисты хранятся в HomeMusic — вместе с ♥ и историей.'
-          : 'Плейлисты хранятся в HomeMusic: слушайте и скачивайте их для офлайна в плеере.'}
+          ? 'Плейлисты хранятся в Weaver — вместе с ♥ и историей.'
+          : 'Плейлисты хранятся в Weaver: слушайте и скачивайте их для офлайна в плеере.'}
       </p>
       {res.loading ? (
         <SkeletonRows />

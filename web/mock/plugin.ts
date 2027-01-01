@@ -1777,7 +1777,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
 
 export function mockApi(): Plugin {
   return {
-    name: 'homemusic-mock-api',
+    name: 'weaver-mock-api',
     configureServer(server) {
       // Seed one task that waits for confirmation (for screenshots).
       const seeded: Task = { id: ++taskSeq, status: 'awaiting_confirmation', input_kind: 'images', source_app: 'yandex_music', page_type: 'playlist', context: { playlist_name: 'Вечерний плейлист' }, rows: assistantRows(), suggested_playlist_name: 'Вечерний плейлист', confirm_token: 'tok-seed', cost_usd: 0.0007, created_at: now() };

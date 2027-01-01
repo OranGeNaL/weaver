@@ -269,7 +269,7 @@ export function App() {
           </p>
           <div className="mt-5 flex flex-col items-center gap-2">
             <a className="btn-primary" href="/">
-              Открыть HomeMusic
+              Открыть Weaver
             </a>
             <button type="button" className="btn-secondary" onClick={logout}>
               Выйти
@@ -286,7 +286,7 @@ export function App() {
         <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-6 text-center">
           <h1 className="text-xl font-bold">Сначала смените пароль</h1>
           <p className="mt-2 text-sm text-muted">
-            Для доступа к настройкам инстанса нужно сменить временный пароль в HomeMusic.
+            Для доступа к настройкам инстанса нужно сменить временный пароль в Weaver.
           </p>
           <div className="mt-5 flex flex-col items-center gap-2">
             <a className="btn-primary" href="/#/password">
@@ -324,7 +324,7 @@ export function App() {
           </div>
           <div className="flex items-center gap-2">
             <a className="btn-secondary" href="/">
-              HomeMusic
+              Weaver
             </a>
             <button type="button" className="btn-secondary" onClick={logout}>
               Выйти

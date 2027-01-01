@@ -94,12 +94,12 @@ export function MorePage() {
         )}
         <Item icon="user" to="/password" title="Пароль и устройства" sub="Сменить пароль, внешние входы, активные сеансы" />
         <Item icon="upload" to="/upload" title="Загрузить файлы" sub="Свои аудиофайлы с телефона" />
-        <Item icon="playlist" to="/playlists" title="Плейлисты" sub="Ваши плейлисты в HomeMusic" />
+        <Item icon="playlist" to="/playlists" title="Плейлисты" sub="Ваши плейлисты в Weaver" />
         <Item icon="transfer" to="/import" title="Перенести музыку" sub="Из Яндекс Музыки и Spotify: ♥, плейлисты, альбомы" />
         {me.is_admin && <Item icon="user" to="/admin" title="Пользователи и приглашения" sub="Расходы на ИИ, песни, коды для новых людей" />}
         {me.is_admin && <SoulseekSettings />}
         {/* the player is here: in the browser, and the app's own on Android */}
-        <Item icon="install" href="/app/latest.apk" title="Приложение для Android" sub="HomeMusic: офлайн, плеер в шторке, тот же аккаунт" />
+        <Item icon="install" href="/app/latest.apk" title="Приложение для Android" sub="Weaver: офлайн, плеер в шторке, тот же аккаунт" />
         <Item
           icon="bell"
           title="Уведомления"
@@ -107,11 +107,11 @@ export function MorePage() {
           onClick={perm === 'default' ? enableNotifications : undefined}
           right={perm === 'granted' ? <Icon name="check" size={20} className="text-accent" /> : undefined}
         />
-        {canInstall && !standalone && <Item icon="install" title="Установить приложение" sub="На домашний экран, с «Поделиться» → HomeMusic" onClick={install} />}
+        {canInstall && !standalone && <Item icon="install" title="Установить приложение" sub="На домашний экран, с «Поделиться» → Weaver" onClick={install} />}
         <Item icon="logout" title="Выйти" onClick={doLogout} danger />
       </ul>
 
-      <p className="px-6 py-6 text-center text-xs text-dim">HomeMusic · личный музыкальный сервис</p>
+      <p className="px-6 py-6 text-center text-xs text-dim">Weaver · личный музыкальный сервис</p>
     </div>
   );
 }

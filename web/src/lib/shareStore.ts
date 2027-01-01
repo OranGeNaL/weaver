@@ -7,7 +7,7 @@ export interface SharedPayload {
   ts: number;
 }
 
-const DB = 'homemusic-share';
+const DB = 'weaver-share';
 const STORE = 'shares';
 const KEY = 'pending';
 

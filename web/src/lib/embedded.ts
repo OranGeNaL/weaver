@@ -1,9 +1,9 @@
-/** Inside the HomeMusic Android app (WebView): the app has its own navigation, so the PWA tab bar is not drawn.
- * The app opens `/?embedded=1#/route` and adds `HomeMusicAndroid/<version>` to the User-Agent. */
+/** Inside the Weaver Android app (WebView): the app has its own navigation, so the PWA tab bar is not drawn.
+ * The app opens `/?embedded=1#/route` and adds `WeaverAndroid/<version>` to the User-Agent. */
 export const EMBEDDED =
   new URLSearchParams(window.location.search).has('embedded') ||
-  'HomeMusicAndroid' in window ||
-  navigator.userAgent.includes('HomeMusicAndroid/');
+  'WeaverAndroid' in window ||
+  navigator.userAgent.includes('WeaverAndroid/');
 
 /** A plain browser: the PWA is the whole service on its own — «Главная», the library («Понравившиеся», playlists,
  * artists), the full player with its queue, its own tab bar. Inside the app these screens are the app's native ones

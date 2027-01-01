@@ -2,7 +2,7 @@ import { api } from '../api/client';
 import type { LaunchOrigin, TrackOut, WaveOut } from '../api/types';
 import { newLaunch, routeContext } from './plays';
 
-/** Playback through the HomeMusic Android app: its WebView exposes `HomeMusicAndroid.playQueue(itemsJson, index)`,
+/** Playback through the Weaver Android app: its WebView exposes `WeaverAndroid.playQueue(itemsJson, index)`,
  * which queues library songs (`lib:<uid>`) and catalog tracks in the app's own player. A plain browser has no
  * player here, so its pages play themselves (`lib/listen.ts`). Asked at render time, not at import, so a bridge
  * injected later still counts; only one of the two players plays at a time. */
@@ -17,9 +17,9 @@ type Bridge = {
 export const NATIVE_PLAYING_EVENT = 'hm:native-playing';
 
 function bridge(): Bridge | undefined {
-  // SAFETY: the Android WebView injects `HomeMusicAndroid` into `window`; no DOM type declares it, and a page
+  // SAFETY: the Android WebView injects `WeaverAndroid` into `window`; no DOM type declares it, and a page
   // without the bridge answers `undefined` (checked by every `canPlay*` guard).
-  return (window as unknown as { HomeMusicAndroid?: Bridge }).HomeMusicAndroid;
+  return (window as unknown as { WeaverAndroid?: Bridge }).WeaverAndroid;
 }
 
 /** The app's player plays catalog tracks and library songs in one queue (app 1.2.0+): the page plays nothing itself. */

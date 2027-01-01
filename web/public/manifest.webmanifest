@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "HomeMusic",
-  "short_name": "HomeMusic",
+  "name": "Weaver",
+  "short_name": "Weaver",
   "description": "Домашняя музыка: поиск, загрузки, библиотека и ИИ-ассистент",
   "lang": "ru",
   "dir": "ltr",

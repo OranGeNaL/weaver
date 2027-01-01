@@ -6,7 +6,7 @@ interface ShareBridge {
 }
 
 function bridge(): ShareBridge | undefined {
-  return (window as unknown as { HomeMusicAndroid?: ShareBridge }).HomeMusicAndroid;
+  return (window as unknown as { WeaverAndroid?: ShareBridge }).WeaverAndroid;
 }
 
 export function canShare(): boolean {

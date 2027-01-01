@@ -26,7 +26,7 @@ export function LoginPage({ onLogin }: { onLogin: (me: MeOut) => void }) {
   return (
     <main className="flex min-h-dvh items-center justify-center px-4">
       <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-6">
-        <h1 className="text-2xl font-bold">HomeMusic</h1>
+        <h1 className="text-2xl font-bold">Weaver</h1>
         <p className="mt-1 text-sm text-muted">Панель настроек инстанса</p>
         <form className="mt-6 space-y-4" onSubmit={submit}>
           <label className="block">
@@ -62,7 +62,7 @@ export function LoginPage({ onLogin }: { onLogin: (me: MeOut) => void }) {
         </form>
         <p className="mt-4 text-center text-xs text-dim">
           <a className="text-muted hover:text-fg" href="/">
-            Перейти в HomeMusic
+            Перейти в Weaver
           </a>
         </p>
       </div>

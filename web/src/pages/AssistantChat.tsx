@@ -122,7 +122,7 @@ export function forgetChat(id: number) {
 
 let draft: { text: string; images: File[] } | null = null;
 
-/** Opens a new chat with a message ready to send (Android "Share" → HomeMusic). */
+/** Opens a new chat with a message ready to send (Android "Share" → Weaver). */
 export function startChatWith(text: string, images: File[] = []) {
   newChat();
   draft = { text, images: images.slice(0, MAX_IMAGES) };
