@@ -10,7 +10,7 @@ class MemoryStorage implements Storage {
   setItem(k: string, v: string): void { this.m.set(k, String(v)); }
 }
 
-import { buildChatHistory, resetAssistant, setAssistantOwner } from './AssistantChat';
+import { buildChatHistory, legacyPlaylistIds, resetAssistant, setAssistantOwner } from './AssistantChat';
 
 beforeEach(() => {
   vi.stubGlobal('sessionStorage', new MemoryStorage());
@@ -57,5 +57,21 @@ describe('AssistantChat history', () => {
     expect(sessionStorage.getItem('hm.chat.current:1')).toBeNull();
     expect(sessionStorage.getItem('hm.chat.current:2')).toBeNull();
     setAssistantOwner(null);
+  });
+});
+
+describe('AssistantChat legacy delete_playlist proposals', () => {
+  it('finishes bare playlist_id legacy actions, but leaves backend-executed playlist_ids alone', () => {
+    expect(legacyPlaylistIds([{ type: 'delete_playlist', playlist_id: 'pl1', name: 'One' }])).toEqual(['pl1']);
+    expect(legacyPlaylistIds([{ type: 'delete_playlist', playlist_ids: ['pl1', 'pl2'] }])).toEqual([]);
+    expect(
+      legacyPlaylistIds([{ type: 'delete_playlist', args: { playlist_ids: ['pl1'] } }, { type: 'star' }]),
+    ).toEqual([]);
+    expect(
+      legacyPlaylistIds([
+        { type: 'delete_playlist', playlist_id: 'pl1' },
+        { type: 'delete_playlist', playlist_id: 'pl2' },
+      ]),
+    ).toEqual(['pl1', 'pl2']);
   });
 });

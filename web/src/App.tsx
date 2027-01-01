@@ -152,14 +152,21 @@ export function App() {
   }, [me]);
 
   useEffect(() => {
+    let active = true;
     const onUnauthorized = () => {
       invalidateCache();
-      void resetAccountState();
-      setAssistantOwner(null);
-      setMe(null);
+      // Finish clearing per-account modules/storage/IDB before showing the login screen.
+      void resetAccountState().finally(() => {
+        if (!active) return;
+        setAssistantOwner(null);
+        setMe(null);
+      });
     };
     window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => {
+      active = false;
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    };
   }, []);
 
   useEffect(() => {

@@ -197,6 +197,7 @@ describe('PWA service worker', () => {
     expect((await sw.share({}, makeForm()))?.status).toBe(403);
     expect((await sw.share({ origin: 'null' }, makeForm()))?.status).toBe(403);
     expect((await sw.share({ origin: 'null', 'sec-fetch-site': 'same-site' }, makeForm()))?.status).toBe(403);
+    expect((await sw.share({ 'sec-fetch-site': 'same-site' }, makeForm()))?.status).toBe(403);
     expect(sw.shareWrites).toEqual([]);
   });
 
@@ -217,9 +218,20 @@ describe('PWA service worker', () => {
     const refererForm = new FormData();
     refererForm.set('title', 'referer');
     expect((await sw.share({ referer: 'https://hub.test/share' }, refererForm))?.status).toBe(303);
+    const sameSiteReferer = new FormData();
+    sameSiteReferer.set('title', 'same-site-referer');
+    expect(
+      (await sw.share({ referer: 'https://hub.test/share', 'sec-fetch-site': 'same-site' }, sameSiteReferer))?.status,
+    ).toBe(303);
     const sameSiteForm = new FormData();
     sameSiteForm.set('title', 'same-site');
-    expect((await sw.share({ 'sec-fetch-site': 'same-site' }, sameSiteForm))?.status).toBe(303);
+    // `same-site` without Origin/Referer is a sibling subdomain, not proven same-origin.
+    expect((await sw.share({ 'sec-fetch-site': 'same-site' }, sameSiteForm))?.status).toBe(403);
+    const sameSiteWithOrigin = await sw.share(
+      { 'sec-fetch-site': 'same-site', origin: 'https://hub.test' },
+      sameSiteForm,
+    );
+    expect(sameSiteWithOrigin?.status).toBe(303);
 
     const big = new FormData();
     big.set('title', 'x'.repeat(20000));

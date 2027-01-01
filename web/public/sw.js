@@ -154,7 +154,8 @@ async function handleShare(req) {
         return new Response('Null origin without same-origin signal rejected', { status: 403 });
       }
     } else if (originValue === null) {
-      if (!sameOriginSignal && site !== 'same-site') {
+      // `Sec-Fetch-Site: same-site` alone is not provenance: a sibling subdomain can send it without Origin.
+      if (!sameOriginSignal) {
         return new Response('Share origin missing', { status: 403 });
       }
     } else if (!sameOriginSignal) {

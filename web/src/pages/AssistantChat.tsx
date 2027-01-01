@@ -186,7 +186,7 @@ function actionPlaylistIds(a: ChatAction): string[] {
 
 /** Older proposals stored one `delete_playlist` action per playlist with a bare `playlist_id`; the Hub's confirm
  * only executes `playlist_ids`. The UI finishes those legacy deletions through the playlists endpoint. */
-function legacyPlaylistIds(actions: ChatAction[]): string[] {
+export function legacyPlaylistIds(actions: ChatAction[]): string[] {
   return actions.flatMap((a) => {
     if (a.type !== 'delete_playlist') return [];
     const argsIds = a.args?.playlist_ids;
