@@ -8,7 +8,9 @@ import { fmtDuration, fmtLength, providerLabel, toIntOrNull, tracksWord, warning
 import { useAsync } from '../lib/hooks';
 import { LikeButton } from '../components/LikeButton';
 import { TrackMenuButton } from '../components/TrackMenu';
+import { useLibraryAdminEdit } from '../lib/capabilities';
 import { listen, listenAll, type ListenTrack } from '../lib/listen';
+import { useSession } from '../lib/session';
 import { navigate } from '../lib/router';
 import { attempt, confirmDialog, toast } from '../lib/ui';
 import { ReleaseTypeSelect } from './Library';
@@ -16,6 +18,8 @@ import { ReleaseTypeSelect } from './Library';
 const RELEASE_TYPES: ReleaseType[] = ['album', 'single', 'ep', 'compilation'];
 
 export function LibraryAlbumPage({ id }: { id: string }) {
+  const { me } = useSession();
+  const canAdminEdit = useLibraryAdminEdit(me.is_admin);
   const res = useAsync((s) => api.libAlbum(id, s), [id]);
   const [coverRev, setCoverRev] = useState(() => Date.now());
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -65,6 +69,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
     });
 
   const onPick = async (target: LibAlbumOut) => {
+    if (!canAdminEdit) return;
     if (picker === 'move') {
       const ids = [...selected];
       setPickBusy(true);
@@ -93,6 +98,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
   };
 
   const deleteTrack = async (t: LibTrackOut) => {
+    if (!canAdminEdit) return;
     const ok = await confirmDialog({
       title: 'Удалить трек?',
       body: `«${t.title}» — ${t.artist}\nФайл переместится в корзину и будет удалён через 30 дней.`,
@@ -119,7 +125,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
             <LikeButton targetType="album"
               refId={album.deezer_album_id ? `dz:${album.deezer_album_id}` : album.uid}
               title={album.title} data={{ name: album.title, artist: album.album_artist }} />
-            <IconButton icon="merge" label="Объединить с другим альбомом" onClick={() => setPicker('merge')} />
+            {canAdminEdit && <IconButton icon="merge" label="Объединить с другим альбомом" onClick={() => setPicker('merge')} />}
           </>
         }
       />
@@ -127,6 +133,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
       <AlbumForm
         album={album}
         coverSrc={album.has_cover ? libraryCoverUrl(album.uid, 600, coverRev) : null}
+        canEditCover={canAdminEdit}
         onSaved={(a) => res.setData((prev) => ({ ...a, tracks: a.tracks ?? prev?.tracks }))}
         onCover={(a) => {
           res.setData((prev) => ({ ...a, tracks: a.tracks ?? prev?.tracks }));
@@ -136,7 +143,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
 
       <SectionTitle
         right={
-          tracks.length > 0 && (
+          canAdminEdit && tracks.length > 0 && (
             <Button small variant="ghost" onClick={() => setSelected(allSelected ? new Set() : new Set(tracks.map((t) => t.id)))}>
               {allSelected ? 'Снять выбор' : 'Выбрать все'}
             </Button>
@@ -160,7 +167,7 @@ export function LibraryAlbumPage({ id }: { id: string }) {
         <ul>
           {tracks.map((t) => (
             <li key={t.id} className={cx('flex items-center pr-1', selected.has(t.id) && 'bg-accent/5')}>
-              <Checkbox checked={selected.has(t.id)} onChange={(v) => toggle(t.id, v)} label={`Выбрать «${t.title}»`} />
+              {canAdminEdit && <Checkbox checked={selected.has(t.id)} onChange={(v) => toggle(t.id, v)} label={`Выбрать «${t.title}»`} />}
               <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left" onClick={() => setEditTrack(t)} aria-label={`Изменить теги «${t.title}»`}>
                 <span className="w-6 shrink-0 text-center text-sm tabular-nums text-dim">{t.track_no ?? '–'}</span>
                 <span className="min-w-0 flex-1">
@@ -192,14 +199,14 @@ export function LibraryAlbumPage({ id }: { id: string }) {
               {playable.includes(t) && (
                 <IconButton icon="play" label={`Слушать «${t.title}»`} className="!text-accent" size={20} onClick={() => playFrom(t)} />
               )}
-              <IconButton icon="trash" label={`Удалить «${t.title}»`} className="text-dim hover:text-danger" size={20} onClick={() => deleteTrack(t)} />
+              {canAdminEdit && <IconButton icon="trash" label={`Удалить «${t.title}»`} className="text-dim hover:text-danger" size={20} onClick={() => deleteTrack(t)} />}
               <TrackMenuButton track={{ title: t.title, artist: t.artist, uid: t.uid, ref: `lib:${t.uid}`, album_uid: album.uid }} className="-ml-2 w-8" />
             </li>
           ))}
         </ul>
       )}
 
-      {selected.size > 0 && (
+      {canAdminEdit && selected.size > 0 && (
         <div className="fixed inset-x-0 bottom-[calc(var(--tabbar-h)+var(--player-h,0px)+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-2xl items-center gap-2 border-t border-line bg-surface px-4 py-2.5">
           <IconButton icon="x" label="Снять выбор" onClick={() => setSelected(new Set())} className="-ml-2" />
           <span className="flex-1 whitespace-nowrap text-sm">Выбрано {selected.size}</span>
@@ -234,11 +241,13 @@ export function LibraryAlbumPage({ id }: { id: string }) {
 function AlbumForm({
   album,
   coverSrc,
+  canEditCover,
   onSaved,
   onCover,
 }: {
   album: LibAlbumOut;
   coverSrc: string | null;
+  canEditCover: boolean;
   onSaved: (a: LibAlbumOut) => void;
   onCover: (a: LibAlbumOut) => void;
 }) {
@@ -276,7 +285,7 @@ function AlbumForm({
   };
 
   const pickCover = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || !canEditCover) return;
     if (!file.type.startsWith('image/')) {
       toast('Нужна картинка (JPEG или PNG)', 'error');
       return;
@@ -292,10 +301,14 @@ function AlbumForm({
       <div className="flex gap-4">
         <div className="relative w-32 shrink-0">
           <Cover src={coverSrc} alt="Обложка" className="aspect-square w-full" icon="disc" />
-          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void pickCover(e.target.files?.[0]).finally(() => (e.target.value = ''))} />
-          <Button small className="mt-2 w-full" icon="image" busy={coverBusy} onClick={() => fileRef.current?.click()}>
-            Обложка
-          </Button>
+          {canEditCover && (
+            <>
+              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void pickCover(e.target.files?.[0]).finally(() => (e.target.value = ''))} />
+              <Button small className="mt-2 w-full" icon="image" busy={coverBusy} onClick={() => fileRef.current?.click()}>
+                Обложка
+              </Button>
+            </>
+          )}
         </div>
         <div className="min-w-0 flex-1 space-y-3">
           <Field label="Название">

@@ -4,9 +4,11 @@ import type { LibAlbumOut, ReleaseType, UploadOut, UploadTrackIn } from '../api/
 import { Icon } from '../components/Icon';
 import { AlbumPicker, PlaylistPicker, type PlaylistPick } from '../components/pickers';
 import { Button, Checkbox, Cover, ErrorState, Field, IconButton, Loading, Notice, PageHeader, ProgressBar, Radio, SectionTitle, cx } from '../components/ui';
+import { useLibraryAdminEdit } from '../lib/capabilities';
 import { fmtDuration, fmtSize, stripExt, toIntOrNull, tracksWord } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { navigate } from '../lib/router';
+import { useSession } from '../lib/session';
 import { attempt, confirmDialog, toast } from '../lib/ui';
 import { ReleaseTypeSelect } from './Library';
 
@@ -52,6 +54,8 @@ function rowFromUpload(u: UploadOut): RowState {
 }
 
 export function UploadPage() {
+  const { me } = useSession();
+  const canAdminEdit = useLibraryAdminEdit(me.is_admin);
   const pendingRes = useAsync((s) => api.uploads('uploaded', s), []);
   const [uploads, setUploads] = useState<UploadOut[]>([]);
   const [rows, setRows] = useState<Record<number, RowState>>({});
@@ -155,7 +159,8 @@ export function UploadPage() {
 
   const included = uploads.filter((u) => rows[u.id]?.include);
   const invalid = included.filter((u) => !rows[u.id].title.trim() || !rows[u.id].artist.trim());
-  const albumOk = mode === 'existing' ? !!existing : !!albumTitle.trim() && !!albumArtist.trim();
+  const canUseExisting = canAdminEdit && mode === 'existing';
+  const albumOk = canUseExisting ? !!existing : mode === 'existing' ? false : !!albumTitle.trim() && !!albumArtist.trim();
   const uploadingNow = transfers.some((t) => !t.error);
   const canCommit = included.length > 0 && invalid.length === 0 && albumOk && !uploadingNow;
 
@@ -175,6 +180,10 @@ export function UploadPage() {
   };
 
   const commit = async () => {
+    if (mode === 'existing' && !canAdminEdit) {
+      toast('Добавление в существующий альбом доступно только администратору', 'error');
+      return;
+    }
     const tracks: UploadTrackIn[] = included.map((u) => {
       const r = rows[u.id];
       return {
@@ -191,7 +200,7 @@ export function UploadPage() {
       api.commitUploads(
         {
           album:
-            mode === 'existing'
+            canUseExisting
               ? { mode: 'existing', album_id: existing!.id }
               : { mode: 'new', title: albumTitle.trim(), album_artist: albumArtist.trim(), year: toIntOrNull(year), genre: genre.trim() || null, release_type: type },
           tracks,
@@ -329,28 +338,34 @@ export function UploadPage() {
                 </div>
               </div>
             )}
-            <button type="button" className="flex min-h-11 w-full items-center gap-3 text-left" onClick={() => setMode('existing')} aria-pressed={mode === 'existing'}>
-              <Radio checked={mode === 'existing'} />В существующий альбом
-            </button>
-            {mode === 'existing' && (
-              <div className="card flex items-center gap-3 p-3">
-                {existing ? (
-                  <>
-                    <Cover src={existing.has_cover ? libraryCoverUrl(existing.id, 100) : null} size={48} icon="disc" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate">{existing.title}</div>
-                      <div className="truncate text-xs text-muted">{[existing.album_artist, existing.year, tracksWord(existing.track_count)].filter(Boolean).join(' · ')}</div>
-                    </div>
-                    <Button small onClick={() => setAlbumPicker(true)}>
-                      Изменить
-                    </Button>
-                  </>
-                ) : (
-                  <Button small icon="search" onClick={() => setAlbumPicker(true)}>
-                    Выбрать альбом
-                  </Button>
+            {canAdminEdit ? (
+              <>
+                <button type="button" className="flex min-h-11 w-full items-center gap-3 text-left" onClick={() => setMode('existing')} aria-pressed={mode === 'existing'}>
+                  <Radio checked={mode === 'existing'} />В существующий альбом
+                </button>
+                {mode === 'existing' && (
+                  <div className="card flex items-center gap-3 p-3">
+                    {existing ? (
+                      <>
+                        <Cover src={existing.has_cover ? libraryCoverUrl(existing.id, 100) : null} size={48} icon="disc" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate">{existing.title}</div>
+                          <div className="truncate text-xs text-muted">{[existing.album_artist, existing.year, tracksWord(existing.track_count)].filter(Boolean).join(' · ')}</div>
+                        </div>
+                        <Button small onClick={() => setAlbumPicker(true)}>
+                          Изменить
+                        </Button>
+                      </>
+                    ) : (
+                      <Button small icon="search" onClick={() => setAlbumPicker(true)}>
+                        Выбрать альбом
+                      </Button>
+                    )}
+                  </div>
                 )}
-              </div>
+              </>
+            ) : (
+              <p className="text-xs text-muted">Добавление в существующий альбом доступно только администратору.</p>
             )}
           </div>
 
