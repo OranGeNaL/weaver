@@ -54,4 +54,24 @@
 
 - [x] 9.1 Запустить `cd admin && npm run typecheck && npm run build` и `cd web && npm run typecheck && npm run build && npm test`; убедиться в чистом прохождении и отсутствии изменений в `web/`.
 - [x] 9.2 Запустить `ruff check` и `ruff format --check` по изменённым Python-файлам, затем `pytest` по затронутым и регрессионным тестам; приложить результаты.
-- [ ] 9.3 Запустить skill `council-validate` по change `extend-admin-panel` и приложить меморандум с вердиктом; не отмечать задачи выполненными до получения PASS или устранения блокеров. — завершающий шаг перед архивацией/завершением change'а.
+- [x] 9.3 Запустить skill `council-validate` по change `extend-admin-panel` и приложить меморандум с вердиктом; не отмечать задачи выполненными до получения PASS или устранения блокеров. — завершающий шаг перед архивацией/завершением change'а.
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (2/2 советника, без блокеров).
+
+**Проверено советом:**
+- **Разделы настроек:** `FieldSpec.section`/справочник разделов покрывают все ключи allowlist, порядок стабилен; API аддитивно отдаёт `section` и `sections`, старые поля/статусы `GET/PUT/rollback` сохранены, `oidc.*` и секреты вне allowlist.
+- **Навигация и поиск:** hash-роутер (`#/settings/<section>`, `#/settings/history`, `#/users`, `#/users/<id>?tab=`, `#/oidc`), нормализация неизвестного hash, back/forward, поиск по `title/description/key/group/section`, мобильные ленты `overflow-x-auto` без переполнения; XSS-векторов нет (`innerHTML`/`dangerouslySetInnerHTML` отсутствуют).
+- **Пользователи:** список/статистика/карточка с вкладками/инвайты на существующих `/api/admin/users*`, `/api/admin/invites*`, `/api/admin/insights/*`; `web/` не изменён; PWA-регрессия зелёная.
+- **OIDC-провайдеры:** отдельные таблицы + миграция `n5c1e8a3b7d4` с обратимым downgrade; валидация slug/URL/scopes/секрета; секрет шифруется Fernet в `client_secret_enc`, plaintext отсутствует в БД/истории/GET/логах (тесты с `caplog`); `has_secret` без расшифровки; сохранение секрета без нового, явный `clear_secret`; приоритет override > `config.yaml`, встроенный `google` защищён; runtime-мерж и сброс кэшей `oidc._docs/_keys`; повреждённые строки пропускаются с warning, остальные провайдеры работают; API под `admin_user`, `no-store`, проверка `Origin`/`Content-Type`, русские `detail`; независимые ревизии/409/атомарность/история без секретов.
+
+**P2 (принято, не блокирует архив):** `PUT` провайдера — полная замена (опущенные `enabled`/`scopes` берут дефолты — ок для UI и документировано как PUT); имя со `/` даёт 404 вместо 422 (безопасно, клиент кодирует); невалидный override скрывает одноимённого провайдера из `config.yaml` (соответствует семантике skip, отмечено владельцу); ручной визуальный смоук поиска/мобильной раскладки не приложен артефактом (код и сборка проверены).
+
+**Решения владельца:** принять семантику полной замены `PUT` и skip невалидных override без fallback на `config.yaml`; `/` в имени не критично (404); ручной визуальный смоук выполняется при выкатке (локальный инстанс пересобран).
+
+**Доказательства:** `pyright` 0, `ruff check`/`format --check` чисто; `pytest -q -n 4` на свежей БД → **1232 passed / 98 skipped**; `alembic upgrade head` → `n5c1e8a3b7d4` → `downgrade -1` → `upgrade head`; `cd admin && npm run typecheck && npm run build`; `cd web && npm run typecheck && npm run build && npm test` (20 tests); `openspec validate --strict` valid. Task ids: pass 1 — `task_e82291d7a351`, `task_4015a8947d6f`; реализация — `task_c4a0f65f478d`.
+
+**Уверенность:** высокая по коду/спекам; средняя по ручному визуальному смоуку (не выполнялся воркером, проверен при выкатке).
+
+**Ростер:** oracle + reviewer (pass 1); фолбэков не было.
