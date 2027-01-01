@@ -258,22 +258,24 @@ def fake_embedder(monkeypatch: pytest.MonkeyPatch):
     calls: list[dict[str, Any]] = []
     answers: dict[str, list[float] | Exception] = {}
 
-    async def fake_embed_vectors(self, items):
+    async def fake_compute(self, items):
         calls.append({"items": list(items)})
-        vectors: dict[str, list[float]] = {}
-        errors: dict[str, str] = {}
+        results: dict[str, embedder.ComputedVector] = {}
+        rejected: list[embedder.RejectedItem] = []
+        dim = 2
         for item in items:
             key = item["key"]
             if key not in answers:
                 continue
             answer = answers[key]
             if isinstance(answer, Exception):
-                errors[key] = str(answer)
+                rejected.append(embedder.RejectedItem(key=key, error=str(answer)))
             else:
-                vectors[key] = answer
-        return embedder.EmbedVectors(model=MODEL, vectors=vectors, errors=errors)
+                results[key] = embedder.ComputedVector(vector=answer, seconds=1.0)
+                dim = len(answer)
+        return embedder.EmbedVectors(model=MODEL, dim=dim, results=results, rejected=rejected)
 
-    monkeypatch.setattr(embedder.EmbedderClient, "embed_vectors", fake_embed_vectors)
+    monkeypatch.setattr(embedder.EmbedderClient, "compute", fake_compute)
     return {"calls": calls, "answers": answers, "deezer": deezer}
 
 

@@ -18,10 +18,10 @@
 
 ## 3. Embedder и Hub
 
-- [x] 3.1 Перевести embedder на stateless-режим: приём аудио/URL → возврат вектора; проверить контракт.
+- [x] 3.1 Перевести embedder на stateless-режим: приём аудио/URL → возврат вектора (`POST /v2/compute`, пачка `items [{key, url|path}]`) и `POST /text`; store-backed маршруты отвечают 410; проверить контракт.
 - [x] 3.2 (Hub/`recommendations`) Реализовать запись вектора и проверить, что повторная запись не создаёт новую `embedding_spaces` в Postgres и идемпотентность по `(key, blob_sha256, model)`; один ряд на `(space_id, key)`.
 - [x] 3.3 (Hub/`recommendations`) Реализовать пересчёт/бэкфилл векторов (не миграцию) идемпотентно по `(key, blob_sha256, model)`; проверить возобновление после сбоя и частичный сбой.
-- [x] 3.4 Сохранить `/v2/*` и внутренние `/text`, `/embed/{key}`, `/similarity`, `/vectors`, `/v2/shadow`; владелец store-backed путей — Hub; `POST /embed` пометить deprecated и удалить после перехода; проверить контракт Hub.
+- [x] 3.4 Сохранить `/v2/*` (`profile|similarity|vectors|project`) и внутренние `/text`, `/embed/{key}`, `/similarity`, `/vectors`, `/v2/shadow` внутри Hub (`vector_store.py`, `embedding_jobs.py`); владелец store-backed путей — Hub; embedder на `POST /embed`, `GET /embed/{key}`, `/similarity`, `/vectors`, `/v2/*`, `/v2/shadow` отвечает 410; Hub вызывает `POST /v2/compute`; проверить контракт Hub.
 
 ## 4. Рекомендации
 

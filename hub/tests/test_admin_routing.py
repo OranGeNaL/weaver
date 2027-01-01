@@ -126,11 +126,21 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
     cfg.set_main_option("sqlalchemy.url", url)
     cfg.attributes["configure_logger"] = False
 
+    before_both = "k1a8f4e6c0b5"  # common base of embedding_vector_store and instance_settings
     engine = sa.create_engine(url)
     try:
-        command.downgrade(cfg, "-1")
+        command.downgrade(cfg, before_both)
         tables = set(inspect(engine).get_table_names())
-        assert not {"instance_settings_state", "instance_settings_overrides", "instance_settings_history"} & tables
+        assert (
+            not {
+                "instance_settings_state",
+                "instance_settings_overrides",
+                "instance_settings_history",
+                "embedding_spaces",
+                "embeddings",
+            }
+            & tables
+        )
         assert {"users", "tracks", "play_events"} <= tables
 
         command.upgrade(cfg, "head")
@@ -144,7 +154,7 @@ async def test_migration_upgrade_downgrade_upgrade_roundtrip(db_url, tmp_path):
 
         # existing tables are untouched: a repeated upgrade is a no-op
         command.upgrade(cfg, "head")
-        command.downgrade(cfg, "-1")
+        command.downgrade(cfg, before_both)
         command.upgrade(cfg, "head")
     finally:
         engine.dispose()

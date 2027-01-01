@@ -85,7 +85,7 @@ HomeMusic — это персональный музыкальный серви�
 | `rustfs` | S3-хранилище библиотеки (по умолчанию) | только `expose: 9000` | `rustfs-data`; внешний S3 — через `.env` |
 | `youtube-pot` | выдача PO-токенов для yt-dlp | только `expose: 4416` | изолирован, без пользовательских данных |
 | `slskd` | Soulseek-демон | только `expose: 5030` | профиль `soulseek`, включается вручную |
-| `embedder` | векторы звука | только `expose: 8090` | `embedder-data`, `embedder-models`, GPU reservation, `mem_limit: 4g` |
+| `embedder` | векторы звука (stateless) | только `expose: 8090` | `embedder-models`, GPU reservation, `mem_limit: 4g` |
 
 Важные архитектурные решения:
 
@@ -430,7 +430,7 @@ schedule_loop
 - `mixes/core.py` — жизненный цикл микса, плейлист, загрузки, очистка;
 - `mixes/resolve.py` — сопоставление «исполнитель — название» с каталогом;
 - `mixes/sources.py` — Last.fm, YouTube Music radio, Yandex;
-- `mixes/embedder.py` — клиент embedder (stateless-вычисление «аудио/URL → вектор»; старые `/v2/*`-методы сохранены как контракт);
+- `mixes/embedder.py` — клиент embedder (`POST /v2/compute`: пачка `items [{key, url|path}]` → `results {key: {vector, seconds}}` и `rejected [{key, error}]`) и модели геометрии вкуса;
 - `mixes/vector_store.py` — владелец таблиц `embedding_spaces`/`embeddings`, идемпотентный upsert, атомарная публикация `snapshot_digest`, exact SQL similarity (v1/v2), деградация без pgvector;
 - `mixes/geometry.py` — центрированная геометрия v2, facets, PCA-проекция;
 - `mixes/embedding_jobs.py` — очередь `embedding_backfill` и переходный read-only `/v2/shadow`.
@@ -518,25 +518,20 @@ schedule_loop
 
 ```text
 ┌─────────────────────────────────────────────────────┐
-│ embedder (FastAPI)                                  │
+│ embedder (FastAPI, stateless)                       │
 │                                                     │
 │  /healthz                                           │
-│  /embed, /embed/{key}       — очередь эмбеддингов   │
-│  /similarity, /vectors, /text                       │
-│  /v2/profile, /v2/similarity, /v2/vectors,          │
-│  /v2/shadow, /v2/project                            │
+│  POST /v2/compute   — аудио/URL → векторы (пачка)   │
+│  POST /text         — текст → вектор                │
+│  /embed, /embed/{key}, /similarity, /vectors,       │
+│  /v2/*               — 410 (перенесены в Hub)       │
 │                                                     │
-│  ┌────────────┐   ┌────────────┐   ┌─────────────┐ │
-│  │ Store      │   │ Worker     │   │ Geometry    │ │
-│  │ SQLite     │◄──│ очередь    │──►│ snapshot,   │ │
-│  │ items      │   │ + Engine   │   │ PCA, facets │ │
-│  └────────────┘   └─────┬──────┘   └─────────────┘ │
-│                         │                           │
-│                  ┌──────▼──────┐                    │
-│                  │ Model       │                    │
-│                  │ MuQ-MuLan / │                    │
-│                  │ FakeModel   │                    │
-│                  └─────────────┘                    │
+│  ┌────────────┐   ┌────────────┐                   │
+│  │ audio      │──►│ Engine     │                   │
+│  │ URL/ffmpeg │   │ + Model    │                   │
+│  └────────────┘   │ MuQ-MuLan /│                   │
+│                   │ FakeModel  │                   │
+│                   └────────────┘                   │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -544,21 +539,18 @@ schedule_loop
 
 | Модуль | Роль |
 |---|---|
-| `app/main.py` | HTTP API, auth по токену, healthz, v2-геометрия |
-| `app/config.py` | настройки из env |
-| `app/db.py` | Postgres-соединение и миграции (векторы теперь в Hub Postgres, не в embedder) |
+| `app/main.py` | HTTP API: `POST /v2/compute`, `POST /text`, `/healthz`; store-backed маршруты отвечают 410; auth по токену |
+| `app/config.py` | настройки из env (`EMBEDDER_MODEL_REPO` — имя модели/пространства) |
 | `app/audio.py` | скачивание URL, путь в библиотеке, decode через ffmpeg |
 | `app/models.py` | `Model` protocol, `MuQ-MuLan`, `FakeModel`, выбор GPU |
-| `app/worker.py` | `Engine` — ленивая загрузка модели, выгрузка по idle, очередь |
-| `app/search.py` | косинусы, центры, top-N |
-| `app/geometry.py` | центрированная геометрия v2, PCA, facets |
+| `app/worker.py` | `Engine` — ленивая загрузка модели, выгрузка по idle, сериализация вызовов |
 | `app/bench.py` | замер скорости |
 
 ### Ключевые особенности
 
 - Модель загружается **по требованию** и выгружается после `idle_unload_s`.
 - GPU общая: если свободно меньше `min_free_gpu_mb`, выбрасывается `GpuBusy`, воркер повторяет позже.
-- Embedder stateless: принимает аудио/URL и возвращает вектор; очереди и постоянного хранилища у него нет.
+- Embedder stateless: `POST /v2/compute` принимает пачку `[{key, url|path}]` и возвращает `model`, `dim`, `results {key: {vector, seconds}}` и `rejected [{key, error}]`; `POST /text` — текст → вектор; очереди и постоянного хранилища нет.
 - Векторы хранятся в Postgres (pgvector) под владением домена рекомендаций; `embedding_spaces`/`embeddings`, пространство `(model, geometry_version)`.
 - `space_id` защищает от смешивания координат разных пространств; `snapshot_digest` публикуется атомарно.
 - v2-геометрия (facets, центрирование, PCA) и SQL-похожесть живут в Hub (`mixes/geometry.py`, `mixes/vector_store.py`); при недоступном `vector` звук деградирует до `sim: null`, карта — `pgvector_unavailable`.

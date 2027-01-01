@@ -1,12 +1,8 @@
-"""The taste map (INSIGHTS.md 8.2): layers, the «Грани» layout and the embedder's projection. The embedder is mocked
-with respx; the data is the synthetic users of test_insights.py."""
+"""The taste map (INSIGHTS.md 8.2): layers, the «Грани» layout and the Hub store's projection. The vector store is
+mocked with an in-process stand-in; the data is the synthetic users of test_insights.py."""
 
 from __future__ import annotations
 
-import json
-from types import SimpleNamespace
-
-import httpx
 import pytest
 
 from app.config import get_settings
@@ -27,25 +23,6 @@ XY = {"lib:uK": [1.0, 0.5], "lib:uM": [-1.0, 0.25], "dz:300": [0.0, -1.0]}
 
 def profile_body(space_id="snap"):
     return {**SPACE, "space_id": space_id, "facets": FACETS, "negatives": [], "missing": [], "diagnostics": DIAGNOSTICS}
-
-
-def project_reply(request: httpx.Request) -> httpx.Response:
-    body = json.loads(request.content)
-    keys = [k for k in body["keys"] if k in COS]
-    return httpx.Response(
-        200,
-        json={
-            **SPACE,
-            "space_id": body["space_id"],
-            "basis": body["basis"],
-            "explained": [0.4, 0.2],
-            "points": {k: XY[k] for k in keys},
-            "facets": {"fa": [1.0, 0.0], "fb": [-1.0, 0.0]},
-            "facet_cos": {k: COS[k] for k in keys},
-            "missing": [k for k in body["keys"] if k not in COS],
-            "diagnostics": DIAGNOSTICS,
-        },
-    )
 
 
 class FakeStore:
@@ -269,60 +246,3 @@ def test_facet_layout_anchors_and_center():
     # two equally close facets: halfway between their anchors
     mid = facet_layout([0.7, 0.7, 0])
     assert mid == pytest.approx(((ring[0][0] + ring[1][0]) / 2, (ring[0][1] + ring[1][1]) / 2))
-
-
-# --- the client ---------------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def client(monkeypatch):
-    monkeypatch.setattr(embedder, "get_settings", lambda: SimpleNamespace(embedder_url=BASE, embedder_token=""))
-    async with httpx.AsyncClient(timeout=1) as http:
-        yield embedder.EmbedderClient(http)
-
-
-def geometry():
-    return embedder.GeometryProfile(**profile_body())
-
-
-async def test_client_sends_the_space_facets_and_basis(client, respx_mock):
-    route = respx_mock.post(f"{BASE}/v2/project").mock(side_effect=project_reply)
-    out = await client.project_v2(["lib:uK", "dz:lost", "lib:uK"], geometry(), basis="keys", fit_keys=["lib:uM"])
-    sent = json.loads(route.calls.last.request.content)
-    assert sent == {
-        "space_id": "snap",
-        "keys": ["lib:uK", "dz:lost"],
-        "basis": "keys",
-        "fit_keys": ["lib:uM"],
-        "facets": [{"id": "fa", "center": [1, 0]}, {"id": "fb", "center": [0, 1]}],
-    }
-    assert out.points == {"lib:uK": [1.0, 0.5]} and out.missing == ["dz:lost"] and out.facet_cos["lib:uK"] == [0.9, 0.1]
-
-
-@pytest.mark.parametrize(
-    "response,error",
-    [
-        (httpx.Response(404), embedder.EmbedderDown),
-        (httpx.Response(503), embedder.EmbedderDown),
-        (httpx.Response(409, json={"detail": {"code": "stale_space"}}), embedder.EmbedderSpaceExpired),
-        (httpx.Response(200, json={"nonsense": 1}), embedder.EmbedderDown),
-    ],
-    ids=["old-service", "unavailable", "stale", "malformed"],
-)
-async def test_client_failures_map_to_down_or_expired(client, respx_mock, response, error):
-    respx_mock.post(f"{BASE}/v2/project").mock(return_value=response)
-    with pytest.raises(error):
-        await client.project_v2(["lib:uK"], geometry())
-
-
-async def test_client_rejects_a_response_that_does_not_cover_the_request(client, respx_mock):
-    def partial(request):
-        reply = json.loads(project_reply(request).content)
-        reply["points"], reply["facet_cos"], reply["missing"] = {}, {}, []
-        return httpx.Response(200, json=reply)
-
-    respx_mock.post(f"{BASE}/v2/project").mock(side_effect=partial)
-    with pytest.raises(embedder.EmbedderDown):
-        await client.project_v2(["lib:uK"], geometry())
-    with pytest.raises(embedder.EmbedderDown):
-        await client.project_v2([f"k{i}" for i in range(5001)], geometry())

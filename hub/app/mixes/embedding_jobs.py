@@ -338,20 +338,21 @@ async def handle_embedding_backfill(job: Job) -> None:
         raise RuntimeError(f"embedding_backfill: нет источников для {sorted(source_errors)[:5]}")
     # Slow HTTP/GPU compute: outside any DB session/transaction.
     async with embedder.EmbedderClient() as client:
-        result = await client.embed_vectors(items)
+        result = await client.compute(items)
     if result.model and result.model != model:
         raise PermanentError(f"модель embedder {result.model!r} не совпадает с пространством {model!r}")
 
     rows: list[dict[str, Any]] = []
     errors: dict[str, str] = dict(source_errors)
-    errors.update(result.errors)
+    errors.update({r.key: r.error for r in result.rejected})
     for item in items:
         key = item["key"]
-        values = result.vectors.get(key)
-        if values is None:
+        computed = result.results.get(key)
+        if computed is None:
             errors.setdefault(key, "вектор не получен")
             continue
-        if not _valid_vector(values):
+        values = computed.vector
+        if not _valid_vector(values) or (result.dim > 0 and len(values) != result.dim):
             errors[key] = "некорректный вектор"
             continue
         rows.append(

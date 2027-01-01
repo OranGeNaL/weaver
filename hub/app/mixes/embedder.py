@@ -7,16 +7,13 @@ term.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
-from typing import Any, TypeVar
+from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import BaseModel, Field, FiniteFloat, ValidationError
 
 from app.config import get_settings
-
-log = logging.getLogger(__name__)
 
 MAX_ITEMS = 5000  # the service's limit per request
 
@@ -91,7 +88,7 @@ class CenteredVectors(GeometrySpace):
 
 
 class GeometryProjection(GeometrySpace):
-    """`/v2/project`: 2D coordinates of centered vectors (PCA of the snapshot or of the given keys)."""
+    """Hub projection contract: 2D coordinates of centered vectors (PCA of the snapshot or of the given keys)."""
 
     basis: str
     explained: list[FiniteFloat]
@@ -133,16 +130,23 @@ class Similarity:
     missing: set[str] = field(default_factory=set)
 
 
-@dataclass
-class EmbedVectors:
-    """Stateless compute response: `POST /embed/vector` returns vectors and per-key errors."""
+class ComputedVector(BaseModel):
+    vector: list[FiniteFloat]
+    seconds: FiniteFloat
+
+
+class RejectedItem(BaseModel):
+    key: str
+    error: str
+
+
+class EmbedVectors(BaseModel):
+    """Stateless compute response of `POST /v2/compute`: model, dim, results and rejected items."""
 
     model: str
-    vectors: dict[str, list[float]] = field(default_factory=dict)
-    errors: dict[str, str] = field(default_factory=dict)
-
-
-TGeometry = TypeVar("TGeometry", GeometryProfile, GeometrySimilarity, CenteredVectors, GeometryProjection)
+    dim: int
+    results: dict[str, ComputedVector]
+    rejected: list[RejectedItem]
 
 
 class EmbedderClient:
@@ -176,199 +180,36 @@ class EmbedderClient:
         except (httpx.HTTPError, ValueError) as e:
             raise EmbedderDown(f"/healthz: {e!r}") from e
 
-    async def embed_vectors(self, items: list[dict[str, str]]) -> EmbedVectors:
-        """Stateless audio/URL -> vector compute (embedding vectors live in the Hub's Postgres now).
+    async def compute(self, items: list[dict[str, str]]) -> EmbedVectors:
+        """Stateless audio/URL -> vector compute (`POST /v2/compute`); vectors live in the Hub's Postgres.
 
-        Contract: `POST /embed/vector` accepts `{"items": [{key, url|path}]}` and returns
-        `{"model": str, "vectors": {key: [float]}, "errors": {key: str}}` (keys absent from `vectors` are missing).
-        The old queue-based `POST /embed` is deprecated and not used by the Hub.
+        Request: `{"items": [{key, url|path}]}`. Response: `{"model": str, "dim": int,
+        "results": {key: {"vector": [float], "seconds": float}}, "rejected": [{key, error}]}`.
         """
+        if not items:
+            return EmbedVectors(model="", dim=0, results={}, rejected=[])
         model = ""
-        vectors: dict[str, list[float]] = {}
-        errors: dict[str, str] = {}
+        dim = 0
+        results: dict[str, ComputedVector] = {}
+        rejected: list[RejectedItem] = []
         for i in range(0, len(items), MAX_ITEMS):
-            body = await self._post("/embed/vector", {"items": items[i : i + MAX_ITEMS]})
-            model = str(body.get("model") or model)
-            parsed = body.get("vectors")
-            if isinstance(parsed, dict):
-                for key, values in parsed.items():
-                    vectors[str(key)] = [float(x) for x in values]
-            else:
-                for row in body.get("results") or []:
-                    if isinstance(row, dict) and row.get("key") and row.get("vector") is not None:
-                        vectors[str(row["key"])] = [float(x) for x in row["vector"]]
-            raw_errors = body.get("errors")
-            if isinstance(raw_errors, dict):
-                errors.update({str(k): str(v) for k, v in raw_errors.items()})
-            elif isinstance(raw_errors, list):
-                for row in raw_errors:
-                    if isinstance(row, dict) and row.get("key"):
-                        errors[str(row["key"])] = str(row.get("error") or "")
-        return EmbedVectors(model=model, vectors=vectors, errors=errors)
-
-    async def embed(self, items: list[dict[str, str]]) -> int:
-        """Deprecated queue enqueue (`POST /embed`); kept only for the transition tests/old services."""
-        queued = 0
-        for i in range(0, len(items), MAX_ITEMS):
-            body = await self._post("/embed", {"items": items[i : i + MAX_ITEMS]})
-            queued += int(body.get("queued") or 0)
-            for r in body.get("rejected") or []:
-                log.info("embedder rejected %s: %s", r.get("key"), r.get("error"))
-        return queued
-
-    async def similarity(self, candidates: list[str], profile: dict[str, float]) -> Similarity:
-        """Each candidate's `pos − 0.5·neg` against the weighted centers of the profile (positive and negative
-        weights); keys without a vector are `missing`."""
-        if not candidates or not profile:
-            return Similarity(missing=set(candidates))
-        body = await self._post(
-            "/similarity",
-            {
-                "candidates": candidates[:MAX_ITEMS],
-                "profile": [{"key": k, "weight": w} for k, w in list(profile.items())[:MAX_ITEMS]],
-                "top": 0,
-            },
-        )
-        return Similarity(
-            scores={r["key"]: float(r["score"]) for r in body.get("results") or []},
-            missing=set(body.get("missing") or []),
-        )
-
-    async def vectors(self, keys: list[str]) -> dict[str, list[float]]:
-        if not keys:
-            return {}
-        return dict((await self._post("/vectors", {"keys": keys[:MAX_ITEMS]})).get("vectors") or {})
-
-    async def _geometry(
-        self, path: str, body: dict[str, Any], schema: type[TGeometry], *, space: GeometrySpace | None = None
-    ) -> TGeometry:
-        try:
-            response = await self._client.post(f"{self.base_url}{path}", json=body)
-            if response.status_code == 409:
-                raise EmbedderSpaceExpired(f"{path}: stale space; rebuild the profile")
-            response.raise_for_status()
-            result = schema.model_validate(response.json())
-            if space is not None and (result.space_id, result.model, result.dim) != (
-                space.space_id,
-                space.model,
-                space.dim,
-            ):
-                raise EmbedderSpaceExpired(f"{path}: response changed space; rebuild the profile")
-            vectors = (
-                result.vectors.values()
-                if isinstance(result, CenteredVectors)
-                else (f.center for f in result.facets)
-                if isinstance(result, GeometryProfile)
-                else []
-            )
-            if any(len(v) != result.dim for v in vectors):
-                raise ValueError("vector dimension differs from geometry space")
-            if isinstance(result, GeometrySimilarity):
-                _validate_coverage(
-                    body["candidates"], [r.key for r in result.results], result.missing, extra_missing=body["negatives"]
-                )
-            elif isinstance(result, CenteredVectors):
-                _validate_coverage(body["keys"], list(result.vectors), result.missing)
-            elif isinstance(result, GeometryProjection):
-                _validate_coverage(body["keys"], list(result.points), result.missing)
-                if (
-                    len(result.explained) != 2
-                    or any(len(v) != 2 for v in [*result.points.values(), *result.facets.values()])
-                    or set(result.facets) != {f["id"] for f in body["facets"]}
-                    or set(result.facet_cos) != set(result.points)
-                    or any(len(v) != len(body["facets"]) for v in result.facet_cos.values())
-                ):
-                    raise ValueError("projection response does not match the request")
-            return result
-        except (httpx.HTTPError, ValueError) as e:
-            # An older service (404), unavailable service, or malformed response all use the usual down fallback.
-            raise EmbedderDown(f"{path}: {e!r}") from e
-
-    async def profile_v2(self, positives: dict[str, float], negatives: list[str]) -> GeometryProfile:
-        """Compute facets from s>=1 tracks. Unsupported v2 raises EmbedderDown for caller fallback."""
-        if len(positives) > MAX_ITEMS or len(negatives) > MAX_ITEMS:
-            raise EmbedderDown("/v2/profile: profile exceeds request limit")
-        return await self._geometry(
-            "/v2/profile",
-            {
-                "positives": [{"key": k, "weight": w} for k, w in positives.items()],
-                "negatives": negatives,
-            },
-            GeometryProfile,
-        )
-
-    async def similarity_v2(self, candidates: list[str], profile: GeometryProfile) -> GeometrySimilarity:
-        """No implicit v1 retry: callers can explicitly drop sound or refresh an expired profile."""
-        results, missing = [], []
-        diagnostics = GeometryDiagnostics(available=profile.diagnostics.available, zero_residual=[], invalid=[])
-        for i in range(0, len(candidates), MAX_ITEMS):
-            result = await self._geometry(
-                "/v2/similarity",
-                {
-                    "space_id": profile.space_id,
-                    "candidates": candidates[i : i + MAX_ITEMS],
-                    "facets": [f.model_dump() for f in profile.facets],
-                    "negatives": profile.negatives,
-                },
-                GeometrySimilarity,
-                space=profile,
-            )
-            results.extend(result.results)
-            missing.extend(result.missing)
-            diagnostics.available = result.diagnostics.available
-            diagnostics.zero_residual.extend(result.diagnostics.zero_residual)
-            diagnostics.invalid.extend(result.diagnostics.invalid)
-        return GeometrySimilarity(
-            model=profile.model,
-            space_id=profile.space_id,
-            dim=profile.dim,
-            results=results,
-            missing=list(dict.fromkeys(missing)),
-            diagnostics=diagnostics,
-        )
-
-    async def vectors_v2(self, keys: list[str], space: GeometrySpace) -> CenteredVectors:
-        vectors, missing = {}, []
-        diagnostics = GeometryDiagnostics(available=0, zero_residual=[], invalid=[])
-        for i in range(0, len(keys), MAX_ITEMS):
-            result = await self._geometry(
-                "/v2/vectors",
-                {
-                    "space_id": space.space_id,
-                    "keys": keys[i : i + MAX_ITEMS],
-                },
-                CenteredVectors,
-                space=space,
-            )
-            vectors.update(result.vectors)
-            missing.extend(result.missing)
-            diagnostics.available = result.diagnostics.available
-            diagnostics.zero_residual.extend(result.diagnostics.zero_residual)
-            diagnostics.invalid.extend(result.diagnostics.invalid)
-        return CenteredVectors(
-            model=space.model,
-            space_id=space.space_id,
-            dim=space.dim,
-            vectors=vectors,
-            missing=list(dict.fromkeys(missing)),
-            diagnostics=diagnostics,
-        )
-
-    async def project_v2(
-        self, keys: list[str], profile: GeometryProfile, *, basis: str = "global", fit_keys: list[str] | None = None
-    ) -> GeometryProjection:
-        """2D coordinates of `keys` and of the profile's facet centers, plus the cosine of each key to every facet.
-        `basis` "global" — axes of the whole snapshot; "keys" — axes fitted on `fit_keys`. An expired space raises
-        `EmbedderSpaceExpired`: rebuild the profile and call again."""
-        fit = list(dict.fromkeys(fit_keys or []))
-        if len(keys) > MAX_ITEMS or len(fit) > MAX_ITEMS:
-            raise EmbedderDown("/v2/project: request exceeds limit")
-        body: dict[str, Any] = {
-            "space_id": profile.space_id,
-            "keys": list(dict.fromkeys(keys)),
-            "basis": basis,
-            "facets": [{"id": f.id, "center": f.center} for f in profile.facets],
-        }
-        if basis == "keys":
-            body["fit_keys"] = fit
-        return await self._geometry("/v2/project", body, GeometryProjection, space=profile)
+            chunk = items[i : i + MAX_ITEMS]
+            body = await self._post("/v2/compute", {"items": chunk})
+            try:
+                parsed = EmbedVectors.model_validate(body)
+            except ValidationError as e:
+                raise EmbedderDown(f"/v2/compute: {e!r}") from e
+            if not model:
+                model, dim = parsed.model, parsed.dim
+            elif (parsed.model, parsed.dim) != (model, dim):
+                raise EmbedderDown("/v2/compute: response changed model or dim across batches")
+            requested = {item["key"] for item in chunk}
+            found = set(parsed.results)
+            failed = {r.key for r in parsed.rejected}
+            if len(parsed.rejected) != len(failed) or found & failed or found | failed != requested:
+                raise EmbedderDown("/v2/compute: response must cover each requested key once as result or rejected")
+            if any(len(r.vector) != dim for r in parsed.results.values()):
+                raise EmbedderDown("/v2/compute: vector dimension differs from response dim")
+            results.update(parsed.results)
+            rejected.extend(parsed.rejected)
+        return EmbedVectors(model=model, dim=dim, results=results, rejected=rejected)

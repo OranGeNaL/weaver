@@ -184,14 +184,14 @@ services:
       # the Hub's /api/media/blob/<sha256> fallback when a presigned URL is unavailable
       MEDIA_BLOB_TOKEN: ${MEDIA_BLOB_TOKEN:-}
       HUB_INTERNAL_URL: ${HUB_INTERNAL_URL:-http://hub:8080}
-      DATA_DIR: /data
+      # the same model identity as the Hub's EMBEDDER_MODEL_REPO (embedding space identity)
+      EMBEDDER_MODEL_REPO: ${EMBEDDER_MODEL_REPO:-OpenMuQ/MuQ-MuLan-large}
       MODELS_DIR: /models
       HF_HOME: /models/hf
       MUSIC_ROOT: /music
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
-      - embedder-data:/data
-      # weights (~3 GB) are downloaded on the first job and kept here, not in the image
+      # weights (~3 GB) are downloaded on the first request and kept here, not in the image
       - embedder-models:/models
       - ${MUSIC_ROOT}/library:/music:ro
     # loading the model onto the GPU peaks at ~3.4 GB (with the checkpoint's page cache), working ~2.5 GB; a runaway
@@ -220,7 +220,6 @@ volumes:
   postgres-data:
   rustfs-data:
   hub-data:
-  embedder-data:
   embedder-models:
   slskd-data:
   soulseek-downloads:

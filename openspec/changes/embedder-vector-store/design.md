@@ -41,7 +41,7 @@
 ### 4. Объём и скорость текущих запросов, целевые бюджеты (1.2)
 
 Ограничения из кода:
-- `embedder`: модель 512 (тестовая 32), `MAX_ITEMS = 5000` на запрос `/embed`, `/similarity`, `/vectors`, `/v2/*`.
+- `embedder`: модель 512 (тестовая 32), `MAX_ITEMS = 5000` на запрос; stateless-контракт — `POST /v2/compute` (ранее `/embed`, `/similarity`, `/vectors`, `/v2/*`).
 - «Микс дня»: в `similarity` отправляются `EMBED_CANDIDATES = 300` кандидатов (`build.py`), профиль ограничен `source_weights` — до 5000 positive и 5000 negative, facets до 5; ожидание новых векторов `mix_embed_wait_s = 180` с опросом раз в `mix_poll_s = 5`; на каждой сборке сейчас дополнительно отправляется `library_items()` (все треки библиотеки; лишнее — `Store.enqueue` пропускает известные).
 - «Моя волна»: `EMBED_NEW = 60` новых превью за refill, `VECTORS_TOP = 80` для центров сессии; smart shuffle: `CENTER_MAX = 200`; `/text`: `limit <= 500`; `MAX_DIM = 4096` в геометрии.
 - Очередь и векторы сейчас — одна SQLite-таблица `items` в сервисе embedder; ключ — `lib:<uid>` или `dz:<id>`, `vector` — float32 BLOB (2048 байт на 512-мерный вектор).
@@ -73,7 +73,7 @@
 
 - Очередь переносится в существующую очередь Hub: `jobs` (Postgres) + `enqueue()` + `@handler("embedding_backfill")`; обработчик регистрируется рядом с `mix_build`/`import_*` в домене `recommendations` (новый модуль, например `hub/app/mixes/embedding_store.py`/`embedding_jobs.py` — имя модуля не контракт). Job kind стабильный: `embedding_backfill`. Payload: пространство/модель/`geometry_version`, список ключей или режим сканирования отсутствующих, размер батча; задания батчируются (ориентир ≤64 ключей или ограничение по времени), чтобы не занимать воркер на минуты; если работа осталась — обработчик ставит следующее задание (continuation). Приоритет фоновый (`< 0`, рядом с `PRIORITY_IMPORT`), чтобы не отбирать последний слот у пользовательских запросов; дедупликация queued-заданий по kind/space/key — как у `mix_sync`/`download_item`.
 - Пользовательские пути (`mix`, `wave`, `smart`, `taste_*`) не ждут бэкфилл: при отсутствии вектора кандидат получает `sim: null`, а недостающие ключи ставятся в `embedding_backfill` (для микса/волны/смарта — небольшие пачки, как сейчас `EMBED_NEW=60`/`CENTER_MAX=200`). `mix_build` сохраняет ограниченное ожидание `mix_embed_wait_s`.
-- `embedder` **не хранит** ни очередь, ни векторы: его SQLite `items` и `/embed`-enqueue удаляются/заменяются на stateless-вычисление «аудио/URL → вектор»; `/embed/{key}` и остальные store-backed пути на время перехода обслуживает Hub/store; `POST /embed` помечается deprecated и удаляется после перехода. Проверка фазы 3 — отсутствие SQLite-файла/таблицы `items` в образе и отсутствие соединения embedder с Postgres.
+- `embedder` **не хранит** ни очередь, ни векторы. Фактический stateless-контракт: `POST /v2/compute` (пачка `{"items": [{key, url|path}]}` → `{"model", "dim", "results": {key: {"vector", "seconds"}}, "rejected": [{key, error}]}`), `POST /text` (текст → вектор) и `GET /healthz`; store-backed маршруты (`POST /embed` deprecated, `GET /embed/{key}`, `/similarity`, `/vectors`, `/v2/profile|similarity|vectors|project|shadow`) возвращают 410. Семантику store-backed путей в Hub на время перехода сохраняют `mixes/vector_store.py` и `mixes/embedding_jobs.py` (`embedding_status`, `nearest_text_vector`, `profile_v2`/`similarity_v2`/`vectors_v2`/`project_v2`, `shadow_sound`). Проверка фазы 3 — отсутствие SQLite-файла/таблицы `items` в образе и отсутствие соединения embedder с Postgres.
 - Граница транзакции записи:
   1. Очередь сама ведёт статусы job в своих коротких транзакциях (`_claim`, `_finish`).
   2. Вычисление вектора — HTTP-вызов embedder (скачивание/декодирование/GPU) **вне транзакции и вне сессии БД**: никаких открытых транзакций и блокировок на время медленного вызова; таймаут HTTP ограничен.
@@ -105,7 +105,7 @@
 
 ### 8. Stateless embedder
 
-Embedder принимает аудио/URL и возвращает вектор; запись/чтение — в Postgres. Очередь — Hub job kind `embedding_backfill`; `/v2/profile|similarity|vectors|project` — контракт Hub; `/text`, `/embed/{key}`, `/vectors`, `/similarity`, `/v2/shadow` — временно обслуживаются Hub/read-only store, `POST /embed` становится deprecated (enqueue переезжает в Hub) и удаляется вместе с переходным периодом. Владелец store-backed путей на время перехода — Hub (`recommendations`); embedder не читает хранилище. Idempotency key — `(key, blob_sha256, model)`, не URL и не `space_id`: presigned URL меняется на каждый вызов, а digest зависит от самих записей. Ошибки — русский `detail`, ретрай с backoff, частичный сбой не публикует revision.
+Embedder stateless: `POST /v2/compute` принимает пачку `{"items": [{key, url|path}]}` и возвращает `{"model", "dim", "results": {key: {"vector": [float], "seconds": float}}, "rejected": [{key, error}]}`; `POST /text` — stateless текст → вектор; `GET /healthz` — состояние. Запись/чтение векторов — в Postgres. Очередь — Hub job kind `embedding_backfill`; `/v2/profile|similarity|vectors|project` и `/v2/shadow`, `/similarity`, `/vectors`, `/text`, `/embed/{key}` — контракт Hub/store (`mixes/vector_store.py`, `mixes/embedding_jobs.py`); embedder на store-backed маршрутах (`POST /embed`, `GET /embed/{key}`, `/similarity`, `/vectors`, `/v2/*`, `/v2/shadow`) отвечает 410. Владелец store-backed путей на время перехода — Hub (`recommendations`); embedder не читает хранилище. Idempotency key — `(key, blob_sha256, model)`, не URL и не `space_id`: presigned URL меняется на каждый вызов, а digest зависит от самих записей. Ошибки — русский `detail`, ретрай с backoff, частичный сбой не публикует revision.
 
 ## Risks / Trade-offs
 
@@ -120,9 +120,9 @@ Embedder принимает аудио/URL и возвращает вектор;
 1. (Выполнено) Снять `skip_specs`, добавить delta-спеки `recommendations` и `system`; зафиксировать зависимости/владельца и результаты исследования 1.1–1.5.
 2. Добавить нефатальную миграцию `vector`/таблиц и btree-индекс; проверить `alembic upgrade head`/downgrade и ветку без расширения; при необходимости — образ `pgvector/pgvector:pg17`.
 3. Реализовать хранилище и `embedding_backfill` в Hub (`recommendations`): очередь `jobs`, идемпотентный upsert, атомарная публикация `snapshot_digest`, границы транзакций из раздела 6.
-4. Перевести embedder в stateless-режим (удалить SQLite-очередь/хранение, deprecated `POST /embed`) и перевести профили/миксы/волну/смарт на SQL-похожесть; сохранить `/v2/*` и переходные внутренние пути.
+4. Перевести embedder в stateless-режим (удалить SQLite-очередь/хранение; фактические маршруты — `POST /v2/compute`, `POST /text`, `/healthz`; store-backed пути отвечают 410) и перевести профили/миксы/волну/смарт на SQL-похожесть; контракты `/v2/*` и переходных внутренних путей сохранить в Hub (`vector_store.py`/`embedding_jobs.py`).
 5. Пересчитать векторы бэкфиллом (не миграция данных), прогнать parity-тесты с tolerance из раздела 7 и деградацию без pgvector.
-6. Откат — вернуть код к in-process SQLite-хранилищу embedder; векторы пересчитываются бэкфиллом. Обратная совместимость v1-endpoint'ов проверена: Hub-клиент сохраняет `/v2/*` и внутренние `/text`, `/embed/{key}`, `/similarity`, `/vectors`, `/v2/shadow`; v1-похожесть считается точным SQL-сканом с tolerance 1e-4; откат — вернуть in-process SQLite-хранилище embedder и пересчитать векторы бэкфиллом.
+6. Откат — вернуть код к in-process SQLite-хранилищу embedder; векторы пересчитываются бэкфиллом. Обратная совместимость контрактов проверена внутри Hub: `vector_store.py`/`embedding_jobs.py` сохраняют семантику `/v2/*` (`profile`, `similarity`, `vectors`, `project`, `shadow`) и внутренних `/text`, `/embed/{key}`, `/similarity`, `/vectors`; v1-похожесть считается точным SQL-сканом с tolerance 1e-4.
 
 ## Open Questions
 

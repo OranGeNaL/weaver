@@ -84,7 +84,7 @@ applied at startup after migrations and before services/workers start.
 
 ## Admin insights (INSIGHTS.md 7; only `is_admin`, otherwise `403`)
 
-Read-only: no writes to the database, no network (only the embedder's `/v2/profile` for facets, when configured), every
+Read-only: no writes to the database, no network (taste geometry comes from the Hub's Postgres vector store), every
 answer `Cache-Control: no-store`. Weights are the production taste code (`load_snapshot` + `calculate_profile`, model
 `cfg.mixes.taste_model`); `model=v1` is the **local** v1 baseline (`calculate_baseline`, no catalog enrichment),
 labelled in `model_note`. `from`/`to` — local dates (`Settings.timezone`), inclusive, default the last 30 days, at most
@@ -99,7 +99,7 @@ profile.
 | GET | `/api/admin/users/{id}/listening?from=&to=` | `InsightsListeningOut` (below) |
 | GET | `/api/admin/users/{id}/taste?model=` | `InsightsTasteOut`: `model`, `model_note`, `now`, `timezone`, `evidence`, `maturity`, `active_units`, `active_days`, `counts {total, positive (s>0), strong (s≥1), negative, liked, downloaded, album_liked, explicit_dislikes, disliked_artists}`, `facets` (`[{id, weight, artists[2], size, top_members[5]}]`; `null` when the embedder is off/down — `embedder` says `"off"`/`"down"`/`"timeout"`/`"v1"` or `{space_id, model}`), `seeds_today` (`select_profile_seeds`: no cold start, no network — what a mix really took is in the mix), `onboarding_reserve` (`round((1−m)·n)`), `onboarding_artists`, `seeds_note`, `top_artists` (50: `key, name, score` = `A_artist`, `listens, liked, disliked`), `limitations` |
 | GET | `/api/admin/users/{id}/taste/tracks?model=&filter=&q=&sort=&limit=&offset=` | `{model, now, embedder, total, offset, rows}`; `filter` `all`/`positive`/`seed`/`negative`/`liked`/`disliked`/`downloaded`, `sort` `s`/`p`/`n`/`last_heard`/`plays`/`title` (descending; `title` ascending), `limit` ≤ 200. Row: `key, ref, uid, artist, title, owned, s, p` (`positive_raw`), `sat_p, n, liked, disliked, downloaded, album_liked, heard30, familiar, seed_eligible` (in the 30-day seed pool), `last_heard, last_positive, positive_age, plays` (finish / skip ≥ 30 s), `early_skips, facet_id` |
-| GET | `/api/admin/users/{id}/taste/track?key=&model=` | `InsightsTasteTrackOut`: the row (any alias of the track as `key`) + `starts, finishes, late_skips`, `contributions` (newest first: `kind` finish/skip/start/like/dislike/dislike_legacy/download/album_like, `ts, event_id, side` P/N/0, `base` (M4 weight before decay), `age` (active units after the event's day), `w, value` (added to P, or to N as a positive amount: Σ P = `p`, Σ N = `n`), `context, client, position_s, duration_s, note` — why a row counts 0: «start — вес 0», «w < 0.01», «старше 3 лет», «импорт — не свой», «♥ снят — вклад 0», «загрузка — вес 0»…), `formula` with the numbers, `artist {key, name, score, positive_sum, negative_sum, tracks_part, likes_part, tracks, this_track, listens, liked, disliked, formula}`, `rest {recent_until, favorites_after, stash_after}` (3/7/60 days after `last_heard`), `facet_cos` (facet id → cosine of the track to the facet center, from the embedder's `/v2/project`; `null` without v2 or the embedder), `mixes` (`mix_id, created_at, state, position, generator, generator_title, score` + outcome fields), `waves` (`session_id, first_handed_at, position, generator, score, value` + outcome fields) |
+| GET | `/api/admin/users/{id}/taste/track?key=&model=` | `InsightsTasteTrackOut`: the row (any alias of the track as `key`) + `starts, finishes, late_skips`, `contributions` (newest first: `kind` finish/skip/start/like/dislike/dislike_legacy/download/album_like, `ts, event_id, side` P/N/0, `base` (M4 weight before decay), `age` (active units after the event's day), `w, value` (added to P, or to N as a positive amount: Σ P = `p`, Σ N = `n`), `context, client, position_s, duration_s, note` — why a row counts 0: «start — вес 0», «w < 0.01», «старше 3 лет», «импорт — не свой», «♥ снят — вклад 0», «загрузка — вес 0»…), `formula` with the numbers, `artist {key, name, score, positive_sum, negative_sum, tracks_part, likes_part, tracks, this_track, listens, liked, disliked, formula}`, `rest {recent_until, favorites_after, stash_after}` (3/7/60 days after `last_heard`), `facet_cos` (facet id → cosine of the track to the facet center, from the Hub vector store projection; `null` without v2 or pgvector), `mixes` (`mix_id, created_at, state, position, generator, generator_title, score` + outcome fields), `waves` (`session_id, first_handed_at, position, generator, score, value` + outcome fields) |
 | GET | `/api/admin/users/{id}/taste/map?model=&basis=global\|user&mix=&wave=&limit=600` | `InsightsMapOut` — the taste map (INSIGHTS.md 8.2). `available` (`false` + `reason`: `model_v1`, `embedder_off`, `embedder_down`, `embedder_timeout`, `embedder_stale_space`, `pgvector_unavailable`; the lists are then empty), `space_id`, `basis` (`global` — the axes of the whole sound space, comparable between users; `user` — fitted on the user's positive tracks, falls back to `global` without any), `explained` (share of the variance of the two axes), `mix_id` / `wave_id` (the lists shown: default the newest active mix and the newest wave session that handed out tracks; a mix/session of the user that does not exist → `404`), `layout_note`, `facets [{id, weight, artists, x, y, fx, fy, color_index}]` (`x, y` the center on the PCA axes; `fx, fy` its anchor of the «Грани» layout; `color_index` the facet's rank by weight), `points [{key, artist, title, layers (profile/mix/wave), x, y, fx, fy, s, p, n, facet_id, facet_cos (in the order of facets), seed, liked, disliked, negative, familiar, generator, generator_title, mix_position, wave_position, outcome}]`, `missing [{key, artist, title, layers}]` (no sound vector: listed, not drawn), `truncated`. Layers: `profile` — songs with `s ≠ 0` or a ♥ / download / 👎, the first `limit` (1…2000) by \|s\| plus today's seeds and every explicit 👎 (`truncated` when more existed); `mix` — the active songs of the mix; `wave` — what the session handed out. `s, p, n` are `null` for a song outside the profile. «Грани» layout (`fx, fy`, x right, y up): the facets sit on the unit circle (heaviest at 12 o'clock, then clockwise), a point is the weighted mean of the anchors with weights `max(0, cos)²`, shrunk to the center by `min(1, max cos / 0.6)`; no positive cosine → `(0, 0)`. `facet_id` — the facet whose `members` hold the song, else the one with the largest cosine. `outcome` as in the mix/wave detail |
 | GET | `/api/admin/taste/matrix?by=track\|artist&filter=&q=&sort=&limit=&offset=&model=&include_excluded=` | `{model, by, now, users [{id, username}], rows, total, offset}`. All profiles at one `now`. Track rows join only verified aliases (`ref` ↔ `lib:<uid>` that a profile unified), never by «artist\|title»; the key is `lib:<uid>`, else the ref. Row: `key, artist, title, owned, cells {"<user id>": {s, p, n, liked, disliked, heard}}, sum_pos, min, max, users_positive, users_negative`. `filter` `all`, `shared_liked` (s > 0 for ≥ 2), `conflict` (s ≥ 1 and s ≤ −1), `single` (one non-zero), `disliked`; `sort` `sum` (default), `spread`, `title`, `user:<id>`. `by=artist`: `A_artist` by `artist_key`, `heard` = the artist's listens, `p`/`n` null |
 | GET | `/api/admin/users/{id}/mixes?limit=30` | `[InsightsMixRow]`: `id, created_at, closed_at, status, title, mode, mode_title, taste_model, size, downloaded, launches, started, heard, finished, early_skips, likes, dislikes, top_generators [{generator, title, songs}]` |
@@ -645,19 +645,23 @@ track_uids}` — the assistant took ♥ off.
 ### Internal embedder geometry v2 (stage E, 2026-10-26; vectors moved to Hub Postgres)
 
 With `embedder-vector-store` the vector store and `embedding_backfill` queue belong to the Hub (`recommendations`):
-vectors are stored in `embedding_spaces`/`embeddings` (pgvector, exact scan by `(space_id, key)`); the embedder is a
-stateless audio/URL → vector compute service. The `/v2/profile`, `/v2/similarity`, `/v2/vectors`, `/v2/project` and
-`/v2/shadow` contracts are preserved inside the Hub (`app/mixes/vector_store.py`, `embedding_jobs.py`), as are
-`/similarity`, `/vectors`, `/text`, `/embed/{key}` semantics for the transition; `POST /embed` is deprecated in the
-service and its enqueue moves to the Hub job `embedding_backfill`. If the `vector` extension/tables are missing the
-sound term degrades to `sim: null` and the taste map reports `reason: pgvector_unavailable`.
+vectors are stored in `embedding_spaces`/`embeddings` (pgvector, exact scan by `(space_id, key)`). The compose-only
+embedder is stateless and serves only `POST /v2/compute` (audio/URL batch → vectors), `POST /text` (text → vector) and
+`GET /healthz`; the old store-backed routes (`POST /embed`, `GET /embed/{key}`, `/similarity`, `/vectors`,
+`/v2/profile`, `/v2/similarity`, `/v2/vectors`, `/v2/project`, `/v2/shadow`) return `410 Gone`. The `/v2/profile`,
+`/v2/similarity`, `/v2/vectors`, `/v2/project` and `/v2/shadow` contracts below are preserved inside the Hub
+(`app/mixes/vector_store.py`, `embedding_jobs.py`), as are `/similarity`, `/vectors`, `/text` and `/embed/{key}`
+semantics via the Hub store (`similarity_v1`, `vectors_v1`, `nearest_text_vector`, `embedding_status`); the Hub job
+`embedding_backfill` replaces the old enqueue. If the `vector` extension/tables are missing the sound term degrades
+to `sim: null` and the taste map reports `reason: pgvector_unavailable`.
 
-The compose-only embedder adds authenticated POST routes; these are not public `/api` routes.
-The existing `/similarity`, `/vectors` (raw vectors) and `/text` contracts remain unchanged.
+The embedder's authenticated POST/GET routes are not public `/api` routes.
 
 | Path | Body → response |
 |---|---|
-| `/v2/profile` | `{positives: [{key, weight}], negatives?: [key]}` → `{model, space_id, dim, facets: [{id, weight, members, center}], negatives, missing, diagnostics}` |
+| `POST /v2/compute` | `{items: [{key, url\|path}]}` (≤5000, unique keys, one of `url`/`path`) → `{model, dim, results: {key: {vector: [float], seconds: float}}, rejected: [{key, error}]}` |
+| `POST /text` | `{text}` → `{model, dim, vector: [float]}` |
+| `/v2/profile` (Hub) | `{positives: [{key, weight}], negatives?: [key]}` → `{model, space_id, dim, facets: [{id, weight, members, center}], negatives, missing, diagnostics}` |
 | `/v2/similarity` | `{space_id, candidates, facets, negatives?: [key]}` → `{model, space_id, dim, results: [{key, pos, neg, score}], missing, diagnostics}` |
 | `/v2/vectors` | `{space_id, keys}` → `{model, space_id, dim, vectors: {key: [float]}, missing, diagnostics}` |
 | `/v2/shadow` | `{candidates, baseline: [{key, weight}], positives: [{key, weight}], negatives}` → `{model, space_id, dim, v1: {key: score}, v2: {key: score}, missing_v1, missing_v2, missing_baseline, missing_positive, missing_negative}` |
@@ -670,8 +674,8 @@ Each list is limited to 5000 keys (1–300 characters), positive weights to fini
 centers to 4096 finite coordinates in `[-1, 1]` with nonzero norm and the snapshot dimension; invalid input → 422.
 `space_id` identifies the model and vector snapshot. An expired id → 409
 `{detail: {code: "stale_space", space_id, model}}`; rebuild the profile and session coordinates before retrying.
-The service retains only its current geometry snapshot. Hub wrappers raise `EmbedderSpaceExpired` (an `EmbedderDown`)
-on stale or changed space; old-service 404, HTTP failures and malformed replies use `EmbedderDown`.
+The Hub store retains only its current published geometry space. Hub store wrappers raise `EmbedderSpaceExpired` (an
+`EmbedderDown`) on stale or changed space; HTTP failures and malformed replies use `EmbedderDown`.
 `/v2/shadow` reads one atomic copy of already completed vectors and calculates v1 raw-center and v2 centered-facet
 scores on that same snapshot. It creates no embedding jobs and does not require model inference. Candidates are limited
 to 500; profile lists to 5000, baseline weights finite in `[-1000000, 1000000]`. Missing candidates and profile

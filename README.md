@@ -483,13 +483,13 @@ curl http://localhost:8080/healthz
 (pgvector: таблицы `embedding_spaces` и `embeddings`, пространство `(model, geometry_version)`, атомарная публикация
 `snapshot_digest`); embedder остаётся stateless-вычислителем «аудио/URL → вектор». Очередь наполнения и пересчёта —
 фоновая задача Hub `embedding_backfill` (`hub/app/mixes/embedding_jobs.py`); похожесть считается точным SQL-сканом
-по явному списку ключей (`hub/app/mixes/vector_store.py`), без ANN-индекса. Векторы из старой SQLite-базы не
-переносятся — они пересчитываются бэкфиллом. API — [hub/API.md](hub/API.md).
+по явному списку ключей (`hub/app/mixes/vector_store.py`), без ANN-индекса. Старые векторы не переносятся — они
+пересчитываются бэкфиллом. API — [hub/API.md](hub/API.md).
 
 - **Запуск:** `docker compose up -d embedder`, затем `docker image prune -f` (прежний образ — ~7 ГБ — иначе остаётся
   без имени). Порт наружу не открыт: Хаб ходит в `http://embedder:8090`
   (`EMBEDDER_URL` в `.env`; `EMBEDDER_TOKEN` — по желанию, тот же в обоих сервисах).
-- **Первая загрузка весов:** при первом задании (или `POST /text`) сервис скачивает с Hugging Face ~2,5 ГБ в том
+- **Первая загрузка весов:** при первом запросе (`POST /v2/compute` или `POST /text`) сервис скачивает с Hugging Face ~2,5 ГБ в том
   `homemusic_embedder-models` — это несколько минут; дальше модель грузится из тома прямо на видеокарту за ~12 с
   (пик RAM контейнера ~3,4 ГБ, лимит `mem_limit: 4g`). Без работы 5 минут модель выгружается из памяти
   (`EMBEDDER_IDLE_UNLOAD_S`) — видеокарта общая. Веса подмоделей (`models--OpenMuQ--MuQ-large-msd-iter`,
@@ -499,11 +499,11 @@ curl http://localhost:8080/healthz
   docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu24.04 nvidia-smi
   ```
   Если на видеокарте меньше 5 ГБ свободно (по `nvidia-smi`, `EMBEDDER_MIN_FREE_GPU_MB`), модель не грузится и ждёт
-  карту: в `/healthz` — `state: error` с `GpuBusy`, очередь стоит, попытка раз в минуту; Хаб тем временем строит миксы и
+  карту: в `/healthz` — `state: error` с `GpuBusy`, модель ждёт карту, попытка раз в минуту; Хаб тем временем строит миксы и
   волну без звука. Принудительно — `EMBEDDER_DEVICE=cuda|cpu`; на CPU модели нужно ~7 ГБ RAM (≈ 5 с на песню) —
   сначала поднять `mem_limit`/`memswap_limit` в `docker-compose.yml`.
 - **Состояние:** `docker exec homemusic_embedder python -c "import urllib.request as u; print(u.urlopen('http://localhost:8090/healthz').read().decode())"` — модель, где она (`device`),
-  очередь, скорость последней пачки. Замер на файлах библиотеки:
+  состояние загрузки, ошибка и скорость последней пачки. Замер на файлах библиотеки:
   `docker compose run --rm embedder python -m app.bench --songs 64`.
 - Тесты — в образе сервиса (модель в них — фейк):
   ```

@@ -10,8 +10,20 @@ from app.mixes import build, embedder, taste_select, wave
 from app.mixes.taste import Profile, TasteTrack, artist_key
 from app.mixes.taste_math import V2Profile, saturation
 from app.models import PlayEvent
-from tests.test_embedder_geometry import DIAGNOSTICS, profile_body
 from tests.test_mix_build import NOW, cand, profile, tr
+
+SPACE = {"model": "fake", "space_id": "snapshot", "dim": 2}
+DIAGNOSTICS = {"available": 2, "zero_residual": [], "invalid": []}
+
+
+def profile_body():
+    return {
+        **SPACE,
+        "facets": [{"id": "facet", "weight": 1, "members": ["a"], "center": [1, 0]}],
+        "negatives": ["n"],
+        "missing": [],
+        "diagnostics": DIAGNOSTICS,
+    }
 
 
 @pytest.fixture(autouse=True)
