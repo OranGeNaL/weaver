@@ -141,7 +141,7 @@ assistant:
 
 library:
   trash_days: 30
-  backup_hour: 4   # container time (usually UTC); daily copy of the Hub DB to MUSIC_ROOT/.backups
+  backup_hour: 4   # container time (usually UTC); daily copy of the Hub DB to BACKUPS_DIR
 
 # «Микс дня» (MIXES.md 6): fields match MixesCfg in hub/app/config.py.
 mixes:

@@ -21,7 +21,7 @@ x-hardening: &hardening
 services:
   rustfs:
     image: >-
-      rustfs/rustfs:1.0.0@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
     container_name: weaver_rustfs
     restart: unless-stopped
     <<: *hardening
@@ -51,7 +51,7 @@ services:
 
   postgres:
     image: >-
-      pgvector/pgvector:pg17@sha256:2222222222222222222222222222222222222222222222222222222222222222
+      pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     container_name: weaver_postgres
     restart: unless-stopped
     <<: *hardening
@@ -124,7 +124,7 @@ services:
       EMBEDDER_TOKEN: ${EMBEDDER_TOKEN:?set EMBEDDER_TOKEN in .env}
       MEDIA_BLOB_TOKEN: ${MEDIA_BLOB_TOKEN:?set MEDIA_BLOB_TOKEN in .env}
       BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:?required}
-      BACKUP_AGE_IDENTITY: ${BACKUP_AGE_IDENTITY:-/backups/backup.age.key}
+      BACKUP_AGE_IDENTITY: ${BACKUP_AGE_IDENTITY:-/data/backup.age.key}
       TRUSTED_FORWARDED_IPS: ${TRUSTED_FORWARDED_IPS:-127.0.0.1}
       FORWARDED_ALLOW_IPS: ${TRUSTED_FORWARDED_IPS:-127.0.0.1}
     volumes:
@@ -150,7 +150,7 @@ services:
 
   youtube-pot:
     image: >-
-      brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:3333333333333333333333333333333333333333333333333333333333333333
+      brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:d7d34108b76e52c7d3b575fe9e797e4bf41c1b2a08f80c5292eff6f851ce8472
     container_name: weaver_youtube_pot
     restart: unless-stopped
     init: true
@@ -172,7 +172,7 @@ services:
 
   slskd:
     image: >-
-      slskd/slskd:0.26.2@sha256:4444444444444444444444444444444444444444444444444444444444444444
+      slskd/slskd:0.26.2@sha256:d0963a3e5b16facd295bf4f2156dad0182f246b1b21a032cae12f5494c694843
     profiles: [soulseek]
     restart: unless-stopped
     <<: *hardening

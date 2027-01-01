@@ -12,7 +12,7 @@ API Хаба — [hub/API.md](hub/API.md), архитектурная карта
 ```
 Телефон/браузер ──NetBird (или аналог)──> Linux-хост (Docker Engine)
                                            hub:8080
-                                           MUSIC_ROOT = /srv/music (staging/, .backups/)
+                                           MUSIC_ROOT = /srv/music (staging/); backups = volume hub-backups (/backups)
                                            S3/RustFS = аудио и обложки библиотеки (блобы sha256)
 ```
 
@@ -38,12 +38,14 @@ TLS, DNS и маршрутизация — на стороне выбранно�
 
 1. Linux-хост с Docker Engine и плагином Compose, Git. Для embedder — NVIDIA Container Toolkit.
    Хост работает постоянно, сон и гибернация отключены.
-2. Рабочие папки: `/srv/music` с подпапками `staging` и `.backups`:
+2. Рабочие папки: `/srv/music` с подпапками `staging` и `.trash`:
    ```bash
-   sudo mkdir -p /srv/music/{staging,.backups}
+   sudo mkdir -p /srv/music/{staging,.trash}
+   sudo chown -R 10001:10001 /srv/music/staging
    ```
-   Путь можно изменить через `MUSIC_ROOT` в `.env`. Контейнеры должны иметь право записи в
-   `staging` и `.backups`. Аудио и обложки библиотеки хранятся не на диске, а в S3-совместимом бакете:
+   Путь можно изменить через `MUSIC_ROOT` в `.env`. Контейнеры работают от UID/GID 10001 и должны иметь право
+   записи в `staging` (и в host-каталоги staging/backups при монтировании: `sudo chown -R 10001:10001 …`).
+   Бэкапы пишутся в том `hub-backups` (`/backups`), а не в `MUSIC_ROOT`. Аудио и обложки библиотеки хранятся не на диске, а в S3-совместимом бакете:
    Compose поднимает RustFS (`S3_ENDPOINT=http://rustfs:9000`) с кредами из `.env`. Внешний S3 — укажите
    `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` и удалите сервис `rustfs`.
    Локальный диск остаётся только для staging и горячего кэша блобов (`STORAGE_CACHE_MAX_BYTES`).
@@ -62,7 +64,7 @@ TLS, DNS и маршрутизация — на стороне выбранно�
    База должна быть UTF8 с non-C locale (например `C.UTF-8`), иначе регистронезависимый поиск по кириллице не работает.
    Расширение `vector` создаётся миграцией нефатально: в стоковом `postgres:17` его нет — звуковой признак тогда
    отключается (`sim: null`, карта вкуса `pgvector_unavailable`), а без него работают все остальные функции.
-   Бэкапы Hub делает сам: `pg_dump --format=custom` в `MUSIC_ROOT/.backups/hub` с проверкой восстановления.
+   Бэкапы Hub делает сам: `pg_dump --format=custom` в `BACKUPS_DIR/hub` (compose: том `/backups`) с проверкой восстановления.
    База хранит метаданные; сами байты библиотеки — в бакете, поэтому включите версионирование бакета (Hub включает
    его при старте, если провайдер поддерживает) или репликацию средствами провайдера.
 5. Внешний доступ (по желанию): установите и настройте NetBird (или аналог), затем укажите в `.env`
@@ -460,7 +462,7 @@ docker logs --tail 50 weaver_embedder
 curl http://localhost:8080/healthz
 ```
 
-- Бэкапы: база Хаба — `/srv/music/.backups/hub/` (каждый день в 4:00, 7 копий).
+- Бэкапы: база Хаба — `/backups/hub/` (том `hub-backups`; каждый день в 4:00, 7 копий).
 - Удалённое из Хаба помечается `tracks.deleted_at` и восстанавливается в течение `library.trash_days` (30 дней);
   после срока строка удаляется, а блоб из S3 освобождает ежедневный GC, если на него больше нет ссылок.
 - Байты библиотеки живут в бакете S3, а не в `/srv/music/library`; на диске — только staging и hot-cache.
@@ -574,5 +576,5 @@ docker run --rm -v weaver-test-venv:/tmp/venv -e UV_PROJECT_ENVIRONMENT=/tmp/ven
 - **Ассистент.** Все изменяющие инструменты требуют подтверждения (`confirm_token`, allowlist, ≤20 действий); результаты инструментов помечаются `untrusted` и ограничиваются по длине. Действуют суточные лимиты сообщений/токенов/стоимости, лимиты изображений/тайлов/истории; каталоги скриншотов удаляются после задачи и по retention (24 ч).
 - **Embedder.** `EMBEDDER_TOKEN` обязателен (fail-closed) и требуется на всех endpoint'ах включая `/healthz`; URL-режим ограничен allowlist хостов/лимитами/rate limit, `MEDIA_BLOB_TOKEN` отправляется только на точный `<HUB_INTERNAL_URL>/api/media/blob/<sha256>`.
 - **Заголовки/CSP/PWA.** HTML и статика PWA/админки получают CSP, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`; при HTTPS — HSTS. `/api/admin/*` и auth-ответы — `Cache-Control: no-store`. В production `/api/docs` и `/api/openapi.json` отключены (включаются `ENABLE_API_DOCS=true`). PWA очищает чат/кэши/локальные ключи при logout/401/смене аккаунта; share-target отклоняет cross-site запросы и превышения лимитов.
-- **Бэкапы.** Дампы пишутся в `BACKUPS_DIR` (compose: том `/backups`), каталог `0700`, файлы `0600`; пароль Postgres передаётся только через `PGPASSWORD`, не в argv/логах; при `BACKUP_AGE_RECIPIENT` дампы шифруются `age` (`BACKUP_AGE_IDENTITY` для проверки восстановления). `pg_restore` проверяет копию в отдельной БД.
+- **Бэкапы.** Дампы пишутся в `BACKUPS_DIR` (compose: том `/backups`), каталог `0700`, файлы `0600`; пароль Postgres передаётся только через `PGPASSWORD`, не в argv/логах; при `BACKUP_AGE_RECIPIENT` дампы шифруются `age` (`BACKUP_AGE_IDENTITY` для проверки восстановления; при старте в production проверяется наличие `age`). Ключ `BACKUP_AGE_IDENTITY` нельзя хранить на том же томе, что и дампы (`hub-backups`): разместите его отдельно (например `/data/backup.age.key`) с правами `0600` и владельцем `10001:10001`. `pg_restore` проверяет копию в отдельной БД.
 - **Конфигурация.** Скопируйте `.env.example` в `.env`, сгенерируйте секреты, выполните `chmod 600 .env`; новые параметры `security.*`, `assistant.*`, `uploads.*` и их дефолты описаны в `config.example.yaml`. `.env` и `config.yaml` не коммитятся.

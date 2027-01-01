@@ -44,8 +44,9 @@ RUN rm -rf /app/.venv /app/data && uv sync --frozen --no-dev
 COPY --from=web /src/hub/app/static /app/app/static
 COPY --from=admin /src/hub/app/admin_static /app/app/admin_static
 RUN groupadd --gid 10001 weaver && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin weaver \
-    && mkdir -p /app/data /backups && chown -R 10001:10001 /app /backups
+    && mkdir -p /app/data /data /data/cache /data/assistant /backups /music/staging \
+    && chown -R 10001:10001 /app /data /backups /music
 ENV FORWARDED_ALLOW_IPS=127.0.0.1
 USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--no-access-log"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
