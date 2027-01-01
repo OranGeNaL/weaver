@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
     <<: *hardening
     read_only: true
-    tmpfs: ["/tmp"]
+    tmpfs: ["/tmp", "/logs:uid=10001,gid=10001,mode=0750,size=64m"]
     networks: [backend]
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
@@ -56,6 +56,9 @@ services:
     restart: unless-stopped
     <<: *hardening
     read_only: true
+    # official entrypoint runs as root, chmod/chowns /var/lib/postgresql/data and
+    # /run/postgresql, then drops to the postgres user via gosu; no other caps needed
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     networks: [backend]
     tmpfs: ["/tmp", "/run/postgresql"]
     environment:
@@ -87,7 +90,7 @@ services:
     restart: unless-stopped
     <<: *hardening
     read_only: true
-    tmpfs: ["/tmp", "/run"]
+    tmpfs: ["/tmp", "/run:uid=10001,gid=10001,mode=0750"]
     networks: [default, backend]
     depends_on:
       youtube-pot:
@@ -177,7 +180,8 @@ services:
     restart: unless-stopped
     <<: *hardening
     read_only: true
-    tmpfs: ["/tmp"]
+    # .NET bundle extraction needs an executable mount (Docker tmpfs is noexec by default)
+    tmpfs: ["/tmp", "/.net:exec,size=512m,mode=0700"]
     networks: [default]
     environment:
       SLSKD_SLSK_USERNAME: ${SLSKD_SLSK_USERNAME:-}

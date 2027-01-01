@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -20,6 +22,7 @@ def test_dockerfiles_non_root_and_no_fallback_install():
     assert "--forwarded-allow-ips" not in hub
     assert " age" in hub
     assert re.search(r"^USER\s+10001", emb, re.M)
+    assert "chown -R 10001:10001 /app /models" in emb
 
 
 def test_compose_hardening_and_required_secrets():
@@ -67,3 +70,114 @@ def test_real_multiarch_digests_and_writable_data_dir():
     readme = _text("README.md")
     assert "chown -R 10001:10001" in readme
     assert "BACKUP_AGE_IDENTITY" in readme
+
+
+def _compose() -> dict:
+    return yaml.safe_load(_text("docker-compose.yml"))
+
+
+def _tmpfs_map(service: dict) -> dict[str, dict[str, str]]:
+    raw = service.get("tmpfs") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    result: dict[str, dict[str, str]] = {}
+    for item in raw:
+        path, _, raw_opts = item.partition(":")
+        opts: dict[str, str] = {}
+        for part in raw_opts.split(","):
+            if not part:
+                continue
+            key, sep, value = part.partition("=")
+            opts[key] = value if sep else ""
+        result[path] = opts
+    return result
+
+
+def _volumes(service: dict) -> list[str]:
+    return [str(v) for v in (service.get("volumes") or [])]
+
+
+def test_all_services_keep_hardening_baseline():
+    compose = _compose()
+    services = compose["services"]
+    assert set(services) == {"rustfs", "postgres", "hub", "youtube-pot", "slskd", "embedder"}
+    for name, svc in services.items():
+        assert svc.get("read_only") is True, name
+        assert svc.get("cap_drop") == ["ALL"], name
+        assert "no-new-privileges:true" in (svc.get("security_opt") or []), name
+        # privileged mode or restoring broad capabilities would defeat the hardening
+        assert "privileged" not in svc or svc["privileged"] is False, name
+        caps = svc.get("cap_add") or []
+        assert "ALL" not in caps, name
+        for forbidden in ("SYS_ADMIN", "NET_ADMIN", "SYS_PTRACE", "DAC_READ_SEARCH", "SETPCAP", "SYS_CHROOT"):
+            assert forbidden not in caps, (name, forbidden)
+
+
+def test_postgres_has_minimal_entrypoint_capabilities():
+    postgres = _compose()["services"]["postgres"]
+    # official entrypoint: chmod/chown PGDATA + /run/postgresql, then gosu postgres
+    assert set(postgres["cap_add"]) == {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+    tmpfs = _tmpfs_map(postgres)
+    assert {"/tmp", "/run/postgresql"} <= set(tmpfs)
+    assert "postgres-data:/var/lib/postgresql/data" in _volumes(postgres)
+
+
+def test_rustfs_has_writable_logs_tmpfs_for_uid_10001():
+    rustfs = _compose()["services"]["rustfs"]
+    assert not rustfs.get("cap_add")
+    tmpfs = _tmpfs_map(rustfs)
+    assert "/tmp" in tmpfs and "/logs" in tmpfs
+    logs = tmpfs["/logs"]
+    # rustfs image runs as 10001; RustFS_OBS_LOG_DIRECTORY defaults to /logs
+    assert logs.get("uid") == "10001" and logs.get("gid") == "10001"
+    assert logs.get("mode") == "0750" and logs.get("size")
+    assert "rustfs-data:/data" in _volumes(rustfs)
+
+
+def test_hub_writable_tmpfs_and_volumes():
+    hub = _compose()["services"]["hub"]
+    assert not hub.get("cap_add")
+    tmpfs = _tmpfs_map(hub)
+    assert "/tmp" in tmpfs and "/run" in tmpfs
+    run = tmpfs["/run"]
+    assert run.get("uid") == "10001" and run.get("gid") == "10001"
+    vols = _volumes(hub)
+    for required in (
+        "hub-data:/data",
+        "hub-backups:/backups",
+        "${MUSIC_ROOT}:/music",
+        "./config.yaml:/config/config.yaml:ro",
+        "soulseek-downloads:/soulseek-downloads",
+    ):
+        assert required in vols
+
+
+def test_embedder_writable_only_models_volume():
+    embedder = _compose()["services"]["embedder"]
+    assert not embedder.get("cap_add")
+    tmpfs = _tmpfs_map(embedder)
+    assert "/tmp" in tmpfs
+    vols = _volumes(embedder)
+    assert "embedder-models:/models" in vols
+    assert "${MUSIC_ROOT}/library:/music:ro" in vols
+
+
+def test_slskd_has_executable_dotnet_extraction_tmpfs():
+    slskd = _compose()["services"]["slskd"]
+    assert not slskd.get("cap_add")
+    assert "soulseek" in (slskd.get("profiles") or [])
+    tmpfs = _tmpfs_map(slskd)
+    assert "/tmp" in tmpfs
+    # 0.26 bundle extraction defaults to /.net; Docker tmpfs is noexec unless requested
+    assert "/.net" in tmpfs
+    assert "exec" in tmpfs["/.net"]
+    # extraction is not persisted on the data volume; mode 0700 keeps it private
+    assert tmpfs["/.net"].get("mode") == "0700"
+    vols = _volumes(slskd)
+    assert "slskd-data:/app" in vols and "soulseek-downloads:/downloads" in vols
+
+
+def test_youtube_pot_read_only_with_tmp():
+    pot = _compose()["services"]["youtube-pot"]
+    assert not pot.get("cap_add")
+    assert "/tmp" in _tmpfs_map(pot)
