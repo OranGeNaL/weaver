@@ -24,3 +24,17 @@
 - [x] 5.1 Прогнать `cd admin && npm run typecheck && npm run build` и unit-тест helper'а.
 - [x] 5.2 Прогнать baseline `cd web && npm run typecheck && npm run build && npm run test` (web не менялся) и `openspec validate add-authentik-oidc-preset --strict`.
 - [x] 5.3 Закоммитить изменения (без push/merge) и сообщить SHA, использование пресета и результаты гейтов.
+
+## Меморандум council-validate
+
+**Вердикт: PASS.**
+
+**Проверка (1 советник, read-only):** `admin/src/lib/oidcPresets.ts` корректно нормализует base URL (trim, схема https, без хвостовых `/`, отбрасывает query/hash/учётные данные/не-http схемы) и slug (безопасный сегмент, без пробелов/кириллицы/вложенных `/`), строит issuer `.../application/o/<slug>/`, discovery `.../application/o/<slug>/.well-known/openid-configuration` и Redirect URI `<public_hub_url|origin>/api/auth/oidc/<name>/callback` с экранированием. `OidcPage.tsx`: кнопка «Пресет Authentik», автозаполнение и ручные правки issuer/discovery не перезаписываются, при редактировании сохраняются name/client_id/secret (секрет не подставляется/не очищается), есть блок Redirect URI с копированием и пошаговой инструкцией Authentik, автосохранения и утечек секретов нет; XSS/URL-injection не обнаружены. `App.tsx` пробрасывает `public_hub_url`; README и delta-спека согласованы; unit-тест 8/8.
+
+**Решения владельца:** пресет чисто клиентский, без новых API/БД/миграций; сохранение идёт существующим `PUT /api/admin/oidc/providers/{name}` с валидацией/аудитом; Client ID и Client Secret пользователь копирует из Authentik сам; при редактировании существующего провайдера пресет меняет только issuer/discovery/scopes/title, не имя/client_id/секрет.
+
+**Остаточные не-блокирующие риски:** при невалидном/пустом base URL или slug прежние issuer/discovery остаются в форме до явного «Заполнить по пресету»; применение пресета в редактировании перезаписывает кастомные title/scopes значениями Authentik (по спеке), но до сохранения можно отменить форму.
+
+**Доказательства:** `admin`: typecheck/build; unit-тест `admin/test/oidcPresets.test.ts` — **8 passed**; `web`: typecheck/build/test — **68 passed**; `openspec validate add-authentik-oidc-preset --strict` valid. Task ids: worker `task_15c8be537d34`, council `task_69fe38c3c487`.
+
+**Уверенность:** высокая (0.92).
