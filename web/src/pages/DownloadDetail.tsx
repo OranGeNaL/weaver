@@ -45,12 +45,14 @@ export function DownloadDetailPage({ id }: { id: number }) {
   const apply = (r: DownloadItemOut | undefined) => r && res.setData((prev) => ({ ...prev, ...r, candidates: r.candidates ?? prev?.candidates }));
 
   const run = async (key: string, fn: () => Promise<DownloadItemOut>) => {
+    if (busy !== null) return;
     setBusy(key);
     apply(await attempt(fn));
     setBusy(null);
   };
 
   const remove = async () => {
+    if (busy !== null) return;
     setBusy('delete');
     const r = await attempt(() => api.deleteDownload(item.id));
     setBusy(null);
@@ -64,7 +66,7 @@ export function DownloadDetailPage({ id }: { id: number }) {
   const submitUrl = (e: FormEvent) => {
     e.preventDefault();
     const u = url.trim();
-    if (!u) return;
+    if (!u || busy !== null) return;
     void run('url', () => api.retry(item.id, { url: u })).then(() => setUrl(''));
   };
 
@@ -97,7 +99,7 @@ export function DownloadDetailPage({ id }: { id: number }) {
           )}
           <div className="flex flex-wrap gap-2 pt-1">
             {active ? (
-              <Button small variant="danger" icon="x" busy={busy === 'cancel'} onClick={() => run('cancel', () => api.cancel(item.id))}>
+              <Button small variant="danger" icon="x" busy={busy === 'cancel'} disabled={busy !== null} onClick={() => run('cancel', () => api.cancel(item.id))}>
                 Отменить
               </Button>
             ) : (
@@ -144,7 +146,7 @@ export function DownloadDetailPage({ id }: { id: number }) {
                 onChange={(e) => setUrl(e.target.value)}
               />
             </Field>
-            <Button type="submit" small variant="primary" icon="link" busy={busy === 'url'} disabled={!url.trim()}>
+            <Button type="submit" small variant="primary" icon="link" busy={busy === 'url'} disabled={busy !== null || !url.trim()}>
               Скачать по ссылке
             </Button>
           </form>

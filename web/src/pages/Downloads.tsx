@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
 import type { DownloadItemOut } from '../api/types';
 import { Icon } from '../components/Icon';
 import { Button, Cover, Empty, ErrorState, IconButton, PageHeader, ProgressBar, Segmented, SkeletonRows, StatusChip, cx } from '../components/ui';
 import { useHubConnected, useHubEvent } from '../lib/events';
+import { removeDownloads, upsertDownload } from '../lib/downloads';
 import { DOWNLOAD_ACTIVE, fmtWhen, providerLabel, warningText } from '../lib/format';
 import { useAsync, useInterval } from '../lib/hooks';
 import { canPlayAll, playHubItems, type HubItem } from '../lib/player';
@@ -24,17 +25,13 @@ export function DownloadsPage() {
   const [filter, setFilter] = useState<Filter>('all');
   const [clearing, setClearing] = useState<'finished' | 'failed' | null>(null);
   const [busy, setBusy] = useState<{ id: number; action: 'retry' | 'cancel' | 'delete' } | null>(null);
+  // Ids deleted in this session: late `download` SSE events for them must not bring the row back.
+  // Download ids are unique and never reused, so the set can live for the component's lifetime.
+  const deletedIds = useRef(new Set<number>());
 
   // Live updates: upsert the item; unknown items (new batches) are prepended.
   useHubEvent('download', (d) => {
-    res.setData((prev) => {
-      if (!prev) return prev;
-      const i = prev.findIndex((x) => x.id === d.id);
-      if (i < 0) return [d, ...prev];
-      const next = prev.slice();
-      next[i] = { ...prev[i], ...d, candidates: prev[i].candidates };
-      return next;
-    });
+    res.setData((prev) => (prev ? upsertDownload(prev, d, deletedIds.current) : prev));
   });
   useHubEvent('reconnect', () => res.reload(true));
 
@@ -64,10 +61,10 @@ export function DownloadsPage() {
     if (r) {
       if (scope === 'failed') {
         toast(r.removed ? `Удалено неуспешных: ${r.removed}` : 'Нечего очищать', 'success');
-        res.setData((prev) => prev?.filter((x) => x.status !== 'failed' && x.status !== 'needs_review'));
+        res.setData((prev) => removeDownloads(prev, (x) => x.status === 'failed' || x.status === 'needs_review', deletedIds.current));
       } else {
         toast(r.removed ? `Убрано из списка: ${r.removed}` : 'Нечего очищать', 'success');
-        res.setData((prev) => prev?.filter((x) => x.status !== 'done' && x.status !== 'cancelled'));
+        res.setData((prev) => removeDownloads(prev, (x) => x.status === 'done' || x.status === 'cancelled', deletedIds.current));
       }
     }
   };
@@ -85,7 +82,7 @@ export function DownloadsPage() {
     setBusy(null);
     if (r) {
       toast('Удалено', 'success');
-      res.setData((prev) => prev?.filter((x) => x.id !== item.id));
+      res.setData((prev) => removeDownloads(prev, (x) => x.id === item.id, deletedIds.current));
     }
   };
 
