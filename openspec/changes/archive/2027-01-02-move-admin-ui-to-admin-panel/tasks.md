@@ -30,4 +30,18 @@
 - [x] 5.1 `cd web && npm run typecheck && npm run build && npm run test` (baseline 68 тестов; обновлён `router.test.ts`).
 - [x] 5.2 `cd admin && npm run typecheck && npm run build`.
 - [x] 5.3 `openspec validate move-admin-ui-to-admin-panel --strict`.
-- [ ] 5.4 `council-validate` по change'у `move-admin-ui-to-admin-panel` — выполняет координатор отдельно (воркер не запускает).
+- [x] 5.4 `council-validate` по change'у `move-admin-ui-to-admin-panel` — выполняет координатор отдельно (воркер не запускает).
+
+## Меморандум council-validate
+
+**Вердикт: PASS.**
+
+**Проверка (1 советник, read-only, вместе с `add-admin-storage-management`):** в `web/src` не осталось админ-маршрутов, вызовов `/api/admin/*`, `adminUsers`/`insightsApi`/`SoulseekSettings`/админ-контролов `LibraryAlbum`/`Upload` и `rebuildMix`; обычные пользовательские функции PWA (поиск, библиотека, прослушивание, загрузка нового альбома, метаданные, плейлисты) сохранены. Админ-панель покрывает перенесённое: пользователи/инвайты, глобальная аналитика `#/insights`, веса `#/taste`, разложение веса `#/users/:id/track`, детали микса `#/mix/:id` и волны `#/wave/:sid`, вкладки пользователя, диагностика Soulseek/health/хранилища и пересборка микса; маршруты/ссылки/формы согласованы, `admin` собирается, `web` 68 тестов. Delta-спека `admin` полна и непротиворечива; API/БД/Android-контракты и `library_admin_edit_v1` не сломаны.
+
+**Решения владельца:** все административные экраны/действия — только в отдельной панели `/admin/`; PWA не показывает раздел «Пользователи и приглашения», инсайты, Soulseek-диагностику и админ-редактирование библиотеки; админ-управление файлами библиотеки реализовано в change `add-admin-storage-management`; старые PWA/Android-клиенты и серверные endpoint'ы не удаляются, неизвестный `/admin*` в PWA ведёт на старт.
+
+**Остаточные не-блокирующие риски:** старые закэшированные PWA-клиенты могут временно показывать прежние экраны до обновления service worker; аудит/история PWA-админки перенесены в админ-панель без новых API.
+
+**Доказательства:** `web`: typecheck/build/test — **68 passed**; `admin`: typecheck/build — успешно; `openspec validate --strict` valid. Task ids: worker `task_6c7c684d8c6e`, council `task_51e9ed18cf3f`.
+
+**Уверенность:** высокая.
