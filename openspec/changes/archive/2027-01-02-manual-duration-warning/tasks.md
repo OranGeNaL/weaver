@@ -21,3 +21,19 @@
 - [x] 4.2 `cd web && npm run typecheck && npm run build && npm run test` (web-код не менялся).
 - [x] 4.3 `cd hub && TEST_DATABASE_URL=postgresql+asyncpg://hub:hub@localhost:5433/hub_test_dur uv run pytest -q -n 4` и `openspec validate manual-duration-warning --strict`; зафиксировать baseline/skip без ffmpeg и отдельно отметить ffmpeg-зависимые тесты для проверки координатором.
 - [ ] 4.4 Финальная валидация советниками `council-validate` по change и меморандум — выполняет координатор (не воркер).
+
+## Меморандум council-validate
+
+**Вердикт: PASS** (после исправления блокера).
+
+**Круг 1 (1 советник, read-only):** FIX-FIRST, 1 блокер — `try_candidates` сохраняет `chosen_candidate_json` для каждого автоматического кандидата, а `handle_download_item` считал любой непустой `chosen` явным выбором пользователя и включал `allow_duration_mismatch=True`. При повторном запуске job (retry очереди / восстановление после падения воркера) автоматический подбор обходил строгую проверку длительности. Остальное (postcheck с `allow_duration_mismatch=False` по умолчанию, предупреждение + проверка тишины, отклонение битых/пустых файлов, проброс warning в `item.warnings`/`Track`, документация, тесты direct URL и candidate_index) подтверждено.
+
+**Исправление:** коммит `9389d8f`: явный пользовательский выбор отмечается флагом `manual_choice` в `query_json` (`retry` с `candidate_index`/`url` → `True`, `retry {}` → сброс, `create_items` с переданным `candidate`/токеном → `True`); `manual_choice` добавлен в `USER_FLAGS`; `handle_download_item` передаёт `allow_duration_mismatch = manual_choice and chosen is not None`, поэтому автоматически сохранённый `chosen` при resume/повторе job остаётся строгим. Обновлены design и delta-спека (сценарий про автоматический resume), добавлен регрессионный интеграционный тест `test_automatic_resume_with_saved_candidate_stays_strict`.
+
+**Re-check (независимый советник):** PASS — блокер закрыт; обхода через другие пути установки `chosen` (candidate/token в create_batch, assistant, listen) нет; флаг не теряется при merge `query_json`.
+
+**Решения владельца:** несовпадение длительности при явном выборе пользователя (прямая ссылка, `candidate_index`, выбранный кандидат из поиска) — не ошибка, а предупреждение «Длительность … не совпадает … — файл сохранён по вашему выбору»; файл импортируется, warning сохраняется в `item.warnings` и `Track.warnings`. Автоматический подбор и его resume/повтор остаются строгими (tolerance ±3 с). Битый/пустой файл отклоняется всегда; проверка тишины продолжает добавлять предупреждения. API/схемы/БД не менялись, миграции нет.
+
+**Доказательства:** `pyright` 0; `ruff check`/`format --check` чисто; `pytest -q -n 4` без ffmpeg — **1545 passed / 109 skipped**; с ffmpeg (временно установлен и удалён после проверки) 3 интеграционных flow-теста прошли: direct URL mismatch → `done` + warning, автоматический mismatch → `needs_review` + ручной `candidate_index` → `done` + warning, автоматический resume с сохранённым `chosen` → снова `needs_review`; web `typecheck`/`build`/`test` — **60 passed**; `openspec validate manual-duration-warning --strict` valid. Task ids: worker pass 1 `task_78727a200531`, council `task_4349bebee47d`, fix `task_342fee5932ba`, re-check `task_4cdc9ed1eefd`.
+
+**Уверенность:** высокая.
