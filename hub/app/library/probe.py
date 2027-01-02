@@ -209,10 +209,13 @@ async def postcheck(
     expected_duration_s: int | None,
     tolerance_s: int = 3,
     silence_warn_s: float = 0.7,
+    allow_duration_mismatch: bool = False,
 ) -> PostcheckResult:
     """Post-download checks: the file opens, duration matches, no suspicious mid-track silences.
 
-    Duration mismatch -> ok=False. Silences only add (Russian, user-facing) warnings.
+    Duration mismatch -> ok=False unless `allow_duration_mismatch` (an explicit user choice): then it becomes a
+    warning and the file is kept. Silences only add (Russian, user-facing) warnings. A file that doesn't open or is
+    empty is always rejected.
     """
     try:
         info = await probe(path)
@@ -220,16 +223,15 @@ async def postcheck(
         return PostcheckResult(ok=False, reason=f"Файл не открывается: {e}")
     if info.duration_s <= 0:
         return PostcheckResult(ok=False, reason="Файл пустой (длительность 0)", info=info)
-    if expected_duration_s and abs(info.duration_s - expected_duration_s) > tolerance_s:
-        return PostcheckResult(
-            ok=False,
-            reason=(
-                f"Длительность {fmt_ts(info.duration_s)} не совпадает с ожидаемой "
-                f"{fmt_ts(expected_duration_s)} (допуск ±{tolerance_s} с)"
-            ),
-            info=info,
-        )
     warnings: list[str] = []
+    if expected_duration_s and abs(info.duration_s - expected_duration_s) > tolerance_s:
+        mismatch = (
+            f"Длительность {fmt_ts(info.duration_s)} не совпадает с ожидаемой "
+            f"{fmt_ts(expected_duration_s)} (допуск ±{tolerance_s} с)"
+        )
+        if not allow_duration_mismatch:
+            return PostcheckResult(ok=False, reason=mismatch, info=info)
+        warnings.append(f"{mismatch} — файл сохранён по вашему выбору")
     found: list[tuple[float, float]] = []
     try:
         found = middle_silences(await detect_silences(path, min_s=silence_warn_s), info.duration_s)

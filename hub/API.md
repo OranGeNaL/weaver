@@ -257,7 +257,12 @@ With a catalog record, if no confident candidate was found, the item ends as `ne
 error «Нет подходящего файла: ни один кандидат не прошёл порог совпадения» (and no `chosen`/`provider`); if confident
 candidates existed but all failed fetch/postcheck, it is `needs_review` with «Файл не скачался или не прошёл проверку:
 …» while `chosen`/`provider` reflect the last attempt. A manual retry with `candidate_index` or `url` is not checked
-against the threshold (and reports «Не удалось скачать выбранный файл: …» on failure). A mismatching album caps the
+against the threshold (and reports «Не удалось скачать выбранный файл: …» on failure). For an explicit user choice
+(`url`, `candidate_index`, picked `candidate`/`candidates` → `chosen` is set) a post-download duration mismatch is
+NOT a rejection: the file is imported and `warnings` gets «Длительность … не совпадает с ожидаемой … (допуск ±3 с) —
+файл сохранён по вашему выбору»; silence warnings are added as usual. Automatic selection (no explicit choice)
+still rejects a duration mismatch with `needs_review` and the duration error; a broken/empty file is rejected in
+both cases, and `matching.duration_tolerance_s` for ranking is unchanged. A mismatching album caps the
 duration/album `bonus` at `0.5` even for an exact duration match.
 
 An explicit Russian catalog track takes only a copy known to be uncensored first: a file uploaded before 2026-03-01

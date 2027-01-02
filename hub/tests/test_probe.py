@@ -205,3 +205,20 @@ async def test_postcheck_duration_mismatch(media: Path) -> None:
     assert res.ok is False
     assert res.reason and "Длительность 0:14" in res.reason and "0:20" in res.reason
     assert (await postcheck(media / "gap.flac", 16, 3, 0.7)).ok is True  # within tolerance
+
+
+@needs_ff
+async def test_postcheck_duration_mismatch_allowed_for_manual_choice(media: Path) -> None:
+    res = await postcheck(media / "gap.flac", 20, 3, 0.7, allow_duration_mismatch=True)
+    assert res.ok is True and res.reason is None
+    assert res.info is not None and res.info.duration_s == pytest.approx(14, abs=0.05)
+    assert len(res.warnings) == 2
+    assert "Длительность 0:14" in res.warnings[0] and "0:20" in res.warnings[0]
+    assert "допуск ±3 с" in res.warnings[0] and "сохранён по вашему выбору" in res.warnings[0]
+    # silence warnings are still added after a permitted duration mismatch
+    assert res.warnings[1] == "Возможно, запикано: тишина 1.5 с на 0:06"
+    assert res.silences and res.silences[0][0] == pytest.approx(GAP_START, abs=0.05)
+
+    # a broken file is rejected even for an explicit user choice
+    broken = await postcheck(media / "garbage.mp3", 20, 3, 0.7, allow_duration_mismatch=True)
+    assert broken.ok is False and broken.info is None and "Файл не открывается" in (broken.reason or "")

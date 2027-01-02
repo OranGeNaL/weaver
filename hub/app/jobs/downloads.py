@@ -372,7 +372,11 @@ async def handle_download_item(job: Job) -> None:
     held: list[Candidate] = []
     try:
         if chosen:
-            ok, last_reason = await try_candidates(item_id, user_id, q, meta, [Candidate(**chosen)], stage, force)
+            # an explicit user choice (direct URL, candidate_index, picked candidate): a duration mismatch is a
+            # warning, not a rejection; automatic selection below stays strict
+            ok, last_reason = await try_candidates(
+                item_id, user_id, q, meta, [Candidate(**chosen)], stage, force, allow_duration_mismatch=True
+            )
             if ok:
                 return
         else:
@@ -537,9 +541,11 @@ async def try_candidates(
     force: bool,
     *,
     warning: str | None = None,
+    allow_duration_mismatch: bool = False,
 ) -> tuple[bool, str]:
     """Download candidates one by one until one passes the post-download check and is imported. `warning` goes
-    to the imported track's warnings."""
+    to the imported track's warnings; `allow_duration_mismatch` turns a duration mismatch into a warning (explicit
+    user choice)."""
     pcfg = get_settings().cfg
     last_reason = ""
     for cand in cands:
@@ -569,7 +575,11 @@ async def try_candidates(
             log.warning("fetch failed %s: %r", cand.page_url, e, extra={"item_id": item_id})
             continue
         check = await probe.postcheck(
-            path, q.duration_s or cand.duration_s, pcfg.matching.duration_tolerance_s, pcfg.postcheck.silence_warn_s
+            path,
+            q.duration_s or cand.duration_s,
+            pcfg.matching.duration_tolerance_s,
+            pcfg.postcheck.silence_warn_s,
+            allow_duration_mismatch=allow_duration_mismatch,
         )
         if not check.ok:
             last_reason = f"{cand.provider}: {check.reason}"

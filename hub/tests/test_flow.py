@@ -1047,6 +1047,92 @@ async def test_confident_candidate_fetch_failure_is_not_a_match_error(env, monke
     assert item["provider"] == "hitmoz" and item["chosen"]["provider_id"] == "1"
 
 
+def mismatched_catalog(env, duration_s: int = 20) -> None:
+    """The catalog track is 20 s while the fake source file is 4 s."""
+    from app.services import svc
+
+    dz = cast(Any, svc.deezer)
+    dz.track = dz.track.model_copy(update={"duration_s": duration_s})
+    dz.album = dz.album.model_copy(update={"tracks": [dz.track]})
+
+
+def add_ytdlp(env, cands=()) -> FakeProvider:
+    from app.config import get_settings
+    from app.services import svc
+
+    yt = FakeProvider("ytdlp", cands, src=env["src"])
+    svc.providers["ytdlp"] = yt
+    get_settings().cfg.sources.ru = ["hitmoz", "ytdlp"]
+    get_settings().cfg.sources.default = ["hitmoz", "ytdlp"]
+    return yt
+
+
+async def test_direct_url_duration_mismatch_imports_with_warning(env):
+    c = env["client"]
+    mismatched_catalog(env)
+    yt = add_ytdlp(env)
+    item = await download_one(c, {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert yt.fetched == 0
+
+    r = await c.post(
+        f"/api/downloads/items/{item['id']}/retry",
+        json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+    )
+    assert r.status_code == 200, r.text
+    await drain_jobs()
+    item = (await c.get(f"/api/downloads/{item['id']}")).json()
+    assert item["status"] == "done", item
+    assert item["uid"] and item["provider"] == "ytdlp" and yt.fetched == 1
+    warning = next(w for w in item["warnings"] if "Длительность" in w)
+    assert "Длительность 0:04" in warning and "0:20" in warning
+    assert "допуск ±3 с" in warning and "сохранён по вашему выбору" in warning
+
+    from app.db import session_scope
+    from app.models import Track
+
+    async with session_scope() as s:
+        track = (await s.execute(select(Track).where(Track.uid == item["uid"]))).scalar_one()
+    assert warning in track.warnings
+
+
+async def test_automatic_duration_mismatch_is_strict_and_manual_pick_warns(env):
+    from app.providers.base import Candidate
+
+    c = env["client"]
+    mismatched_catalog(env)
+
+    def ytdlp_found(q):
+        return [
+            Candidate(
+                provider="ytdlp",
+                provider_id="abcdefghijk",
+                artist=q.artist,
+                title=q.title,
+                duration_s=None,  # unknown duration passes ranking, then postcheck sees the real 4 s file
+                bitrate_kbps=128,
+                page_url="https://www.youtube.com/watch?v=abcdefghijk",
+                download_url="https://yt.test/get/1",
+                upload_date=date(2019, 5, 1),
+            )
+        ]
+
+    yt = add_ytdlp(env, ytdlp_found)
+    item = await download_one(c, {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert "Длительность 0:04" in item["error"] and "0:20" in item["error"], item
+    assert yt.fetched == 1
+    assert item["candidates"] and item["candidates"][0]["provider"] == "ytdlp"
+
+    r = await c.post(f"/api/downloads/items/{item['id']}/retry", json={"candidate_index": 0})
+    assert r.status_code == 200, r.text
+    await drain_jobs()
+    item = (await c.get(f"/api/downloads/{item['id']}")).json()
+    assert item["status"] == "done", item
+    assert item["uid"] and item["provider"] == "ytdlp" and yt.fetched == 2
+    assert any("Длительность 0:04" in w and "сохранён по вашему выбору" in w for w in item["warnings"]), item
+
+
 async def test_manual_retry_of_weak_candidate_ignores_threshold(env):
     c, fake = env["client"], env["fake"]
     fake.cands = weak_found
