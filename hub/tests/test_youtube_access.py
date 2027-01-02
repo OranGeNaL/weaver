@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from pathlib import Path
 
 import pytest
 import respx
@@ -157,6 +158,27 @@ def test_youtube_opts_select_mweb_and_internal_provider_without_affecting_soundc
             assert ydl.params.get("concurrent_fragment_downloads") == 1
     sc_opts = SoundcloudProvider(cfg)._base_opts()
     assert "extractor_args" not in sc_opts and "sleep_interval" not in sc_opts
+
+
+def test_installed_yt_dlp_and_local_ejs_solver_support_youtube_challenge():
+    from importlib.metadata import version
+
+    import yt_dlp_ejs
+
+    def release(v: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in v.split(".")[:3])
+
+    assert release(version("yt-dlp")) >= (2026, 12, 12)
+    assert release(version("yt-dlp-ejs")) >= (0, 9, 0)
+    solver = Path(yt_dlp_ejs.__file__).parent / "yt" / "solver"
+    assert (solver / "core.min.js").is_file()
+    assert (solver / "lib.min.js").is_file()
+    p = YtdlpProvider(YtdlpCfg())
+    opts = p._base_opts()
+    assert p._remote_ejs is False
+    assert "remote_components" not in opts
+    if p._js:
+        assert opts["js_runtimes"] == p._js
 
 
 def test_yt_dlp_loads_the_installed_token_provider():
