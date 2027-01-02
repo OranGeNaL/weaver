@@ -224,6 +224,7 @@ FIELDS: tuple[FieldSpec, ...] = (
     _field("matching.auto_threshold", "matching", "Порог автоматического выбора"),
     _field("matching.auto_margin", "matching", "Отрыв от второго места"),
     _field("matching.confirm_threshold", "matching", "Порог подтверждения"),
+    _field("matching.title_min_ratio", "matching", "Минимальное совпадение названия"),
     _field("matching.enrich_top_n", "matching", "Обогащать первых кандидатов"),
     _field("matching.original_before", "matching", "Оригинал до даты"),
     _field("matching.reject_words", "matching", "Стоп-слова"),
@@ -465,7 +466,7 @@ def _validate_extra(cfg: AppConfig) -> None:
             _fail("sources.uploaded_before", "неверный формат даты")
 
     matching = cfg.matching
-    for name in ("artist_min_ratio", "auto_threshold", "auto_margin", "confirm_threshold"):
+    for name in ("artist_min_ratio", "auto_threshold", "auto_margin", "confirm_threshold", "title_min_ratio"):
         value = getattr(matching, name)
         if not 0 <= value <= 1:
             _fail(f"matching.{name}", "значение должно быть от 0 до 1")

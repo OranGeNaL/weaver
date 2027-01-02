@@ -7,7 +7,10 @@ from app.config import MatchingCfg
 from app.matching.select import (
     classify,
     classify_scores,
+    confident_matches,
+    is_confident_match,
     match_catalog,
+    match_score,
     needs_uncensored,
     rank_candidates,
     trusted_original,
@@ -253,3 +256,81 @@ SC_CUTOFF = {"soundcloud": date(2026, 5, 1)}
 )
 def test_uploaded_in_time_drops_files_uploaded_after_the_source_cutoff(c, kept):
     assert uploaded_in_time(c, SC_CUTOFF) is kept
+
+
+# ---------------------------------------------------------------- confident match thresholds
+
+
+def test_confident_match_accepts_exact_candidate():
+    q = TrackQuery(artist="Кино", title="Группа крови", album="Группа крови", duration_s=286)
+    c = cand("Кино", "Группа крови", album="Группа крови", duration_s=286)
+    assert is_confident_match(q, c, CFG)
+    assert ids(confident_matches(q, [c], CFG)) == ["1"]
+
+
+def test_confident_match_rejects_weak_title_from_the_bug_report():
+    q = TrackQuery(
+        artist="KISIDA KYODAN & THE AKEBOSHI ROCKETS",
+        title="No buts!",
+        album="Melt Downer",
+        duration_s=212,
+    )
+    c = cand(
+        "KISIDA KYODAN & THE AKEBOSHI ROCKETS",
+        "コノハ - konoha",
+        pid="konoha",
+        album="LITERAL WORLD",
+        duration_s=211,
+    )
+    bd = match_score(q, c)
+    assert bd.title == pytest.approx(0.3)
+    assert bd.bonus == 0.5  # different album caps the bonus despite duration +-1 s
+    assert bd.total < CFG.confirm_threshold
+    assert bd.total == pytest.approx(0.575)
+    assert not is_confident_match(q, c, CFG)
+    assert confident_matches(q, [c], CFG) == []
+    # still available for the manual pick list
+    assert ids(rank_candidates(q, [c], CFG)) == ["konoha"]
+
+
+def test_confident_match_title_and_score_boundaries():
+    q = TrackQuery(artist="Кино", title="Группа крови")
+    exact = cand("Кино", "Группа крови")
+    assert is_confident_match(q, exact, CFG)
+    partial = cand("Кино", "Группа")
+    bd = match_score(q, partial)
+    assert 0.5 < bd.title < 1.0 and bd.total >= CFG.confirm_threshold
+    assert is_confident_match(q, partial, CFG)
+    at_title = CFG.model_copy(update={"title_min_ratio": bd.title})
+    assert is_confident_match(q, partial, at_title)
+    above_title = CFG.model_copy(update={"title_min_ratio": bd.title + 0.0001})
+    assert not is_confident_match(q, partial, above_title)
+    at_total = CFG.model_copy(update={"confirm_threshold": bd.total, "title_min_ratio": 0.0})
+    assert is_confident_match(q, partial, at_total)
+    above_total = CFG.model_copy(update={"confirm_threshold": bd.total + 0.0001, "title_min_ratio": 0.0})
+    assert not is_confident_match(q, partial, above_total)
+
+
+def test_confident_match_accepts_album_alias():
+    q = TrackQuery(
+        artist="KISIDA KYODAN & THE AKEBOSHI ROCKETS",
+        title="Melt Downer",
+        album="Melt Downer",
+        duration_s=208,
+    )
+    c = cand("KISIDA KYODAN & THE AKEBOSHI ROCKETS", "原子崩し", album="原子崩し", duration_s=209)
+    bd = match_score(q, c)
+    assert bd.title == 1.0 and bd.bonus == 1.0
+    assert is_confident_match(q, c, CFG)
+
+
+def test_confident_match_applies_version_penalty():
+    q = TrackQuery(artist="Кино", title="Группа крови", duration_s=286)
+    plain = cand("Кино", "Группа крови", "plain", duration_s=286)
+    remix = cand("Кино", "Группа крови (Remix)", "remix", duration_s=286)
+    assert match_score(q, plain).total - match_score(q, remix).total == pytest.approx(0.2)
+    assert is_confident_match(q, plain, CFG)
+    strict = CFG.model_copy(update={"confirm_threshold": 0.8})
+    assert not is_confident_match(q, remix, strict)
+    requested = TrackQuery(artist="Кино", title="Группа крови", version="remix", duration_s=286)
+    assert is_confident_match(requested, remix, strict)

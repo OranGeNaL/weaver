@@ -62,7 +62,7 @@ from app.jobs.downloads import (
     search_provider,
 )
 from app.library.owned import find_existing
-from app.matching.select import rank_candidates
+from app.matching.select import confident_matches, is_confident_match
 from app.models import Blob, Track
 from app.net import Priority, in_background, make_client, priority_context
 from app.providers.base import FILE_REF, Candidate, StreamSource, TrackQuery, file_ref
@@ -493,6 +493,26 @@ def local_media_type(path: Path) -> str:
     return LOCAL_MEDIA_TYPES.get(path.suffix.lower(), "audio/mpeg")
 
 
+def _choice_query(c: Choice) -> TrackQuery | None:
+    raw = c.pquery or c.query
+    if not raw:
+        return None
+    try:
+        return TrackQuery(**raw)
+    except Exception:
+        return None
+
+
+def _choice_confident(c: Choice) -> bool:
+    """A cached full pick still passes the confident-match thresholds for its query."""
+    if c.kind != "full" or c.candidate is None:
+        return True
+    q = _choice_query(c)
+    if q is None:
+        return True
+    return is_confident_match(q, c.candidate, get_settings().cfg.matching)
+
+
 async def listened_candidate(ref: str | None) -> Candidate | None:
     """The file the user listened to for this catalog ref, if it passed the check (a download tries it first)."""
     if not ref:
@@ -504,7 +524,9 @@ async def listened_candidate(ref: str | None) -> Candidate | None:
         return None
     if c.checking is not None and not c.checking.done():
         await asyncio.wait([c.checking], timeout=HEARD_CHECK_WAIT_S)
-    return c.candidate if c.verified else None
+    if not c.verified or not _choice_confident(c):
+        return None
+    return c.candidate
 
 
 async def forget(ref: str) -> None:
@@ -1077,7 +1099,8 @@ async def _search(
     if err:
         log.info("listen %s: %s", ref, err)
         trouble.append(err)
-    return cands[:MAX_TRIES_PER_PROVIDER]
+    confident = confident_matches(pq, cands, get_settings().cfg.matching)
+    return confident[:MAX_TRIES_PER_PROVIDER]
 
 
 async def _search_all(ref: str, providers: list, pq: TrackQuery, trouble: list[str]) -> list[Candidate]:
@@ -1769,23 +1792,25 @@ def _still_fits(c: Choice, enriched: Candidate) -> bool:
     q = TrackQuery(**c.pquery)
     if q.explicit and enriched.explicit is False:
         return False  # the censored copy of an explicit track
-    return bool(rank_candidates(q, [enriched], get_settings().cfg.matching))
+    return is_confident_match(q, enriched, get_settings().cfg.matching)
 
 
 async def _repick(c: Choice, provider) -> None:
     """A download-grade search (track pages of the top results) of the source the heard file came from; the best
     file is remembered for the next listen (the one playing now stays: a seek must hit the same file)."""
     assert c.pquery is not None
-    cands, err = await search_provider(provider, TrackQuery(**c.pquery), 0, limit=SEARCH_LIMIT)
-    if err or not cands:
+    q = TrackQuery(**c.pquery)
+    cands, err = await search_provider(provider, q, 0, limit=SEARCH_LIMIT)
+    confident = confident_matches(q, cands, get_settings().cfg.matching) if not err else []
+    if err or not confident:
         await cache_delete(_key(c.ref))
         return
-    best = cands[0]
+    best = confident[0]
     await _save(
         replace(
             c,
             candidate=best,
-            alternates=cands[1:MAX_TRIES_PER_PROVIDER],
+            alternates=confident[1:MAX_TRIES_PER_PROVIDER],
             source=None,
             heard=False,
             verified=best.enriched,
@@ -1862,6 +1887,13 @@ async def _remembered(ref: str, *, library: bool = True) -> Choice | None:
         return None
     if c.kind == "full" and c.candidate is None:
         return None
+    if c.kind == "full" and c.candidate is not None and not _choice_confident(c):
+        return None  # a weak old pick (or a changed threshold): search again
+    if c.kind == "full" and c.candidate is not None:
+        q = _choice_query(c)
+        if q is not None:
+            cfg = get_settings().cfg.matching
+            c.alternates = [a for a in c.alternates if is_confident_match(q, a, cfg)]
     if (
         c.kind == "full"
         and c.candidate is not None

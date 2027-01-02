@@ -890,3 +890,75 @@ async def test_like_joins_an_explicit_download(env):
     [item] = (await c.get("/api/downloads")).json()
     assert item["status"] == "done" and item["uid"]
     assert await starred_uids() == {item["uid"]} and env["fake"].fetched == 1
+
+
+# ---------------------------------------------------------------- confident match threshold on downloads
+
+
+def weak_found(q):
+    """The same artist, wrong title and another album within the duration tolerance."""
+    from app.providers.base import Candidate
+
+    return [
+        Candidate(
+            provider="hitmoz",
+            provider_id="weak",
+            artist=q.artist,
+            title="Совсем другой трек",
+            album="Другой альбом",
+            duration_s=4,
+            bitrate_kbps=320,
+            page_url="https://hm.test/song/weak",
+            download_url="https://hm.test/get/weak",
+            upload_date=date(2019, 5, 1),
+        )
+    ]
+
+
+async def test_weak_candidate_is_not_downloaded(env):
+    c, fake = env["client"], env["fake"]
+    fake.cands = weak_found
+    item = await download_one(c, {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert "порог совпадения" in item["error"] and "не скачался" not in item["error"]
+    assert fake.fetched == 0
+    assert item["provider"] is None and item["chosen"] is None
+    assert [x["provider_id"] for x in item["candidates"]] == ["weak"]
+
+
+async def test_confident_candidate_is_downloaded(env):
+    item = await download_one(env["client"], {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "done" and item["provider"] == "hitmoz" and env["fake"].fetched == 1
+
+
+async def test_confident_candidate_fetch_failure_is_not_a_match_error(env, monkeypatch):
+    from app.providers.base import ProviderError
+
+    fake = env["fake"]
+
+    async def broken(cand, dest_dir, on_progress=None):
+        fake.fetched += 1
+        raise ProviderError("YouTube bot-check")
+
+    monkeypatch.setattr(fake, "fetch", broken)
+    item = await download_one(env["client"], {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert fake.fetched == 1
+    assert "Файл не скачался или не прошёл проверку" in item["error"]
+    assert "YouTube bot-check" in item["error"] and "порог совпадения" not in item["error"]
+    assert item["provider"] == "hitmoz" and item["chosen"]["provider_id"] == "1"
+
+
+async def test_manual_retry_of_weak_candidate_ignores_threshold(env):
+    c, fake = env["client"], env["fake"]
+    fake.cands = weak_found
+    item = await download_one(c, {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review" and fake.fetched == 0
+
+    r = await c.post(f"/api/downloads/items/{item['id']}/retry", json={"candidate_index": 0})
+    assert r.status_code == 200, r.text
+    await drain_jobs()
+    item = (await c.get(f"/api/downloads/{item['id']}")).json()
+    assert item["status"] == "done", item
+    assert item["chosen"]["provider_id"] == "weak"
+    assert fake.fetched == 1

@@ -32,6 +32,8 @@ from app.library.importer import ImportSpec, cleanup_dir, import_file, staging_d
 from app.library.owned import find_existing, quiet, star_only
 from app.matching.select import (
     classify,
+    confident_matches,
+    is_confident_match,
     match_catalog,
     needs_uncensored,
     rank_candidates,
@@ -363,6 +365,7 @@ async def handle_download_item(job: Job) -> None:
     errors: list[str] = []
     all_cands: list[Candidate] = []
     last_reason = ""
+    had_confident = False
     providers = svc.provider_order(pq, for_download=True)
     mcfg = get_settings().cfg.matching
     guard = bool(meta) and not chosen and needs_uncensored(pq)
@@ -376,7 +379,11 @@ async def handle_download_item(job: Job) -> None:
             # Soulseek first: it has lossless files the regular sources lack (`soulseek.format`, FLAC by default)
             if meta and (cands := await soulseek_candidates(pq, item_id)):
                 all_cands.extend(cands)
-                tries = [c for c in cands if not guard or trusted_original(c, mcfg)][:MAX_TRIES_PER_PROVIDER]
+                await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in all_cands[:MAX_SHOWN]])
+                confident = confident_matches(q, cands, mcfg)
+                if confident:
+                    had_confident = True
+                tries = [c for c in confident if not guard or trusted_original(c, mcfg)][:MAX_TRIES_PER_PROVIDER]
                 if tries:
                     ok, last_reason = await try_candidates(item_id, user_id, q, meta, tries, stage, force)
                     if ok:
@@ -385,7 +392,8 @@ async def handle_download_item(job: Job) -> None:
 
             # the file the user has just listened to (GET /api/listen) goes first: they get what they heard
             heard = await listened_candidate(meta.get("track_ref"))
-            if heard and meta and (not guard or trusted_original(heard, mcfg)):
+            if heard and meta and is_confident_match(q, heard, mcfg) and (not guard or trusted_original(heard, mcfg)):
+                had_confident = True
                 ok, last_reason = await try_candidates(item_id, user_id, q, meta, [heard], stage, force)
                 if ok:
                     return
@@ -398,7 +406,10 @@ async def handle_download_item(job: Job) -> None:
                 await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in all_cands[:MAX_SHOWN]])
                 if not meta or not cands:
                     continue  # without a catalog record we only collect candidates for the user (PLAN 8.5.3)
-                tries = cands[:MAX_TRIES_PER_PROVIDER]
+                confident = confident_matches(q, cands, mcfg)
+                if confident:
+                    had_confident = True
+                tries = confident[:MAX_TRIES_PER_PROVIDER]
                 if guard:
                     held += [c for c in tries if not trusted_original(c, mcfg)]
                     tries = [c for c in tries if trusted_original(c, mcfg)]
@@ -413,12 +424,15 @@ async def handle_download_item(job: Job) -> None:
                     shown = all_cands[: MAX_SHOWN - min(MAX_SHOWN_REUPLOADS, len(reups))] + reups[:MAX_SHOWN_REUPLOADS]
                     all_cands.extend(reups)
                     await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in shown])
-                    ok, reason = await try_candidates(
-                        item_id, user_id, q, meta, reups[:MAX_TRIES_PER_PROVIDER], stage, force
-                    )
-                    if ok:
-                        return
-                    last_reason = reason or last_reason
+                    confident = confident_matches(q, reups, mcfg)
+                    if confident:
+                        had_confident = True
+                        ok, reason = await try_candidates(
+                            item_id, user_id, q, meta, confident[:MAX_TRIES_PER_PROVIDER], stage, force
+                        )
+                        if ok:
+                            return
+                        last_reason = reason or last_reason
                 if held:
                     ok, reason = await try_candidates(
                         item_id, user_id, q, meta, held, stage, force, warning=MAYBE_CENSORED
@@ -430,11 +444,16 @@ async def handle_download_item(job: Job) -> None:
         cleanup_dir(stage)
 
     if chosen:
-        await update_item(item_id, status="needs_review", error=f"Файл не подошёл ({last_reason})")
+        await update_item(item_id, status="needs_review", error=f"Не удалось скачать выбранный файл: {last_reason}")
     elif not all_cands:
-        if errors and len(errors) >= len(providers):
+        if had_confident and last_reason:
+            await update_item(
+                item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {last_reason}"
+            )
+        elif errors and len(errors) >= len(providers):
             raise RuntimeError("все источники недоступны: " + "; ".join(errors))
-        await update_item(item_id, status="needs_review", error="Не найдено ни в одном источнике")
+        else:
+            await update_item(item_id, status="needs_review", error="Не найдено ни в одном источнике")
     elif not meta:
         sure = classify(all_cands, get_settings().cfg.matching) == "auto"
         await update_item(
@@ -442,8 +461,18 @@ async def handle_download_item(job: Job) -> None:
             status="needs_review",
             error="Нет записи в каталоге — " + ("подтвердите файл" if sure else "выберите файл"),
         )
+    elif not had_confident:
+        await update_item(
+            item_id,
+            status="needs_review",
+            error="Нет подходящего файла: ни один кандидат не прошёл порог совпадения",
+            chosen_candidate_json=None,
+            provider=None,
+        )
     else:
-        await update_item(item_id, status="needs_review", error=f"Ни один кандидат не подошёл ({last_reason})")
+        await update_item(
+            item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {last_reason}"
+        )
 
 
 async def soulseek_candidates(q: TrackQuery, item_id: int) -> list[Candidate]:

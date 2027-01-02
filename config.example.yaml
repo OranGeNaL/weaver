@@ -82,6 +82,8 @@ matching:
   auto_threshold: 0.90
   auto_margin: 0.05
   confirm_threshold: 0.65
+  # минимальное совпадение названия (доля 0..1) для автоматического выбора/прослушивания
+  title_min_ratio: 0.5
   enrich_top_n: 3
   # uploads before this date are considered pre-censorship originals
   original_before: "2026-03-01"

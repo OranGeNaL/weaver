@@ -89,6 +89,7 @@ class MatchingCfg(BaseModel):
     auto_threshold: float = 0.90
     auto_margin: float = 0.05
     confirm_threshold: float = 0.65
+    title_min_ratio: float = 0.5
     enrich_top_n: int = 3
     original_before: date = date(2026, 3, 1)
     reject_words: list[str] = [

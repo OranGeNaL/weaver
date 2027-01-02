@@ -249,6 +249,17 @@ Statuses: `queued, searching, downloading, tagging, importing, done, failed, nee
 `needs_review`: show `candidates` so the user can pick one (retry with `candidate_index`) or paste a URL
 (hitmoz / hitmos.fm song page, YouTube or SoundCloud track).
 
+Automatic candidate selection for downloads and listening requires a confident match: `score >= matching.confirm_threshold`
+AND `title_sim >= matching.title_min_ratio` (new config/admin setting, default `0.5`, range `0..1`), in addition to
+`artist >= matching.artist_min_ratio`, duration within `matching.duration_tolerance_s` and `reject_words`. Weak candidates
+stay in `candidates` for manual selection but are never fetched automatically and do not become `chosen`/`provider`.
+With a catalog record, if no confident candidate was found, the item ends as `needs_review` with the distinct Russian
+error «Нет подходящего файла: ни один кандидат не прошёл порог совпадения» (and no `chosen`/`provider`); if confident
+candidates existed but all failed fetch/postcheck, it is `needs_review` with «Файл не скачался или не прошёл проверку:
+…» while `chosen`/`provider` reflect the last attempt. A manual retry with `candidate_index` or `url` is not checked
+against the threshold (and reports «Не удалось скачать выбранный файл: …» on failure). A mismatching album caps the
+duration/album `bonus` at `0.5` even for an exact duration match.
+
 An explicit Russian catalog track takes only a copy known to be uncensored first: a file uploaded before 2026-03-01
 that isn't a clean version (not an official YouTube Music copy: labels replace their audio in place), then a
 re-upload titled "(без цензуры)" or uploaded before that date (`sources.reuploads`, its last few go to `candidates`).
@@ -292,9 +303,12 @@ A pick from a source that a changed order now puts behind one not asked at the t
 A preview picked while a source failed (network, site down) is not remembered and is looked at again after a minute;
 with no preview either, `502` instead of `404`.
 After the first listen the Hub checks the file on its track page (hitmoz: Explicit/Clean, version); a download of that `ref`
-(`track_refs`, `album_ref`…) tries the listened file first if the check passed. A file that fails it (e.g. the clean copy of an
-explicit track) is replaced, for the next listen, by a download-grade pick. Importing the track drops the pick (not a file's: it
-stays that file).
+(`track_refs`, `album_ref`…) tries the listened file first if the check passed and it passes the confident-match thresholds.
+Listening itself filters provider candidates (including download-only ones) through the same `confirm_threshold` and
+`title_min_ratio` gates; only weak candidates count as no candidates and fall back to preview/`404`, and a remembered pick or
+`listened_candidate` that no longer meets the thresholds is ignored/re-resolved. A file that fails the track-page check (e.g.
+the clean copy of an explicit track) is replaced, for the next listen, by a download-grade pick. Importing the track drops the
+pick (not a file's: it stays that file).
 
 ## Listening data (mixes, «Моя волна»: MIXES.md 3)
 | Method | Path | Body → Response |

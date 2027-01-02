@@ -85,6 +85,8 @@ def _bonus(
     if query_duration and cand_duration:
         diff = abs(query_duration - cand_duration)
         bonus = 1.0 if diff <= 3 else 0.5 if diff <= 10 else 0.0
+        if album_known and not album_ok:
+            return min(0.5, bonus)  # a different album caps even an exact duration match
         return min(1.0, bonus + (0.5 if album_ok else 0.0))
     if album_known:
         return 1.0 if album_ok else 0.5  # a different album is weak evidence (single vs album release)

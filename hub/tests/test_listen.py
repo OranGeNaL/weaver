@@ -1440,3 +1440,89 @@ async def test_background_probe_transient_preview_promoted_after_download(env, m
     assert second.candidate is not None and second.candidate.provider == "bilibili"
     assert calls[0] == 1 and bili.fetched == 0
     await listen.reset()
+
+
+# ---------------------------------------------------------------- confident match threshold on listening
+
+
+async def test_only_weak_candidate_is_not_played_and_preview_is_returned(env):
+    c, hm = env["client"], env["hm"]
+    hm.cands = [
+        cand(
+            "weak",
+            "https://cdn.test/good.mp3",
+            title="Совсем другой трек",
+            bitrate=320,
+        ).model_copy(update={"album": "Другой альбом"})
+    ]
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["kind"] == "preview", out
+    assert out["provider"] is None
+    assert hm.searched == 1 and hm.fetched == 0
+
+
+async def test_only_weak_candidate_without_preview_is_not_found(env):
+    c, hm = env["client"], env["hm"]
+    set_deezer(FakeDeezer(preview=None))
+    hm.cands = [
+        cand("weak", "https://cdn.test/good.mp3", title="Совсем другой трек", bitrate=320).model_copy(
+            update={"album": "Другой альбом"}
+        )
+    ]
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 404 and "ни в одном источнике" in r.json()["detail"], r.text
+
+
+async def test_weak_download_only_candidate_is_not_downloaded_or_played(env):
+    from app.config import get_settings
+    from app.providers.base import Candidate
+    from app.services import svc
+
+    c, hm, fm = env["client"], env["hm"], env["fm"]
+    hm.cands, fm.cands = [], []
+    get_settings().cfg.sources.ru = ["hitmoz", "hitmos_fm", "bilibili"]
+    bili = FakeProvider(
+        "bilibili",
+        [
+            Candidate(
+                provider="bilibili",
+                provider_id="BVweak000001",
+                artist="Кино",
+                title="Совсем другой трек",
+                album="Другой альбом",
+                duration_s=245,
+                page_url="https://www.bilibili.com/video/BVweak000001",
+            )
+        ],
+        streams=False,
+    )
+    svc.providers["bilibili"] = bili
+    r = await c.get("/api/listen", params={"ref": "dz:100"})
+    assert r.status_code == 200 and r.json()["kind"] == "preview", r.text
+    assert bili.searched == 1 and bili.fetched == 0
+
+
+async def test_cached_weak_listened_candidate_is_ignored(env):
+    from app import listen
+    from app.providers.base import TrackQuery
+
+    weak = cand("weak", "https://cdn.test/good.mp3", title="Совсем другой трек").model_copy(
+        update={"album": "Другой альбом"}
+    )
+    q = TrackQuery(artist="Кино", title="Группа крови", album="Группа крови", duration_s=245)
+    listen._choices["dz:100"] = listen.Choice(
+        "dz:100",
+        "full",
+        "Кино",
+        "Группа крови",
+        245,
+        candidate=weak,
+        query=q.model_dump(),
+        pquery=q.model_dump(),
+        heard=True,
+        verified=True,
+    )
+    assert await listen.listened_candidate("dz:100") is None
+    assert env["hm"].fetched == 0

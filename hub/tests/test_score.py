@@ -53,6 +53,42 @@ def test_formula_and_bonus():
     assert score("Кино", "X", "Кино", "X", query_album="Группа крови", cand_album="Звезда").bonus == 0.5
 
 
+def test_album_mismatch_caps_bonus_even_on_exact_duration():
+    same = score(
+        "Кино",
+        "Группа крови",
+        "Кино",
+        "Группа крови",
+        query_duration=286,
+        cand_duration=286,
+        query_album="Группа крови",
+        cand_album="Группа крови",
+    )
+    assert same.bonus == 1.0
+    different = score(
+        "Кино",
+        "Группа крови",
+        "Кино",
+        "Группа крови",
+        query_duration=286,
+        cand_duration=286,
+        query_album="Группа крови",
+        cand_album="Звезда по имени Солнце",
+    )
+    assert different.bonus == 0.5
+    close = score(
+        "Кино",
+        "Группа крови",
+        "Кино",
+        "Группа крови",
+        query_duration=286,
+        cand_duration=294,
+        query_album="Группа крови",
+        cand_album="Звезда по имени Солнце",
+    )
+    assert close.bonus == 0.5
+
+
 def test_version_penalty():
     plain = score("Кино", "Пачка сигарет", "Кино", "Пачка сигарет")
     remix = score("Кино", "Пачка сигарет", "Кино", "Пачка сигарет (Remix)")

@@ -77,6 +77,40 @@ def uploaded_in_time(c: Candidate, cutoffs: dict[str, date]) -> bool:
     return before is None or c.upload_date is None or c.upload_date < before
 
 
+def match_score(q: TrackQuery, c: Candidate) -> ScoreBreakdown:
+    """Score one candidate against the query (album, duration and version included)."""
+    return score(
+        q.artist,
+        q.title,
+        c.artist,
+        c.title,
+        query_album=q.album,
+        cand_album=c.album,
+        query_duration=q.duration_s,
+        cand_duration=c.duration_s,
+        query_version=q.version,
+    )
+
+
+def is_confident_match(q: TrackQuery, c: Candidate, cfg: MatchingCfg) -> bool:
+    """A candidate good enough to download or play automatically: the same hard filters as ranking plus
+    `score >= confirm_threshold` and `title_sim >= title_min_ratio`. Manual picks bypass it."""
+    q_version = q.version or normalize_title(q.title).version
+    q_kind = version_kind(q_version)
+    q_hay = _hay(q.artist, q.title, q.version)
+    if q.duration_s and c.duration_s and abs(q.duration_s - c.duration_s) > cfg.duration_tolerance_s:
+        return False
+    if _rejected(c, q_hay, q_kind, cfg):
+        return False
+    bd = match_score(q, c)
+    return bd.artist >= cfg.artist_min_ratio and bd.total >= cfg.confirm_threshold and bd.title >= cfg.title_min_ratio
+
+
+def confident_matches(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> list[Candidate]:
+    """Only candidates that pass the confident-match thresholds, preserving their order."""
+    return [c for c in cands if is_confident_match(q, c, cfg)]
+
+
 def rank_candidates(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> list[Candidate]:
     """Score, hard-filter and sort candidates; returns scored copies, best first.
 
@@ -94,17 +128,7 @@ def rank_candidates(q: TrackQuery, cands: list[Candidate], cfg: MatchingCfg) -> 
             continue
         if _rejected(c, q_hay, q_kind, cfg):
             continue
-        bd = score(
-            q.artist,
-            q.title,
-            c.artist,
-            c.title,
-            query_album=q.album,
-            cand_album=c.album,
-            query_duration=q.duration_s,
-            cand_duration=c.duration_s,
-            query_version=q.version,
-        )
+        bd = match_score(q, c)
         if bd.artist < cfg.artist_min_ratio:
             continue
         kept.append((_sort_key(q, c, bd.total, idx, cfg), c.model_copy(update={"score": bd.total}, deep=True)))
