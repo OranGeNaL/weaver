@@ -22,8 +22,8 @@ export function DownloadsPage() {
   const res = useAsync((s) => api.downloads(undefined, 200, s), []);
   const connected = useHubConnected();
   const [filter, setFilter] = useState<Filter>('all');
-  const [clearing, setClearing] = useState(false);
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const [clearing, setClearing] = useState<'finished' | 'failed' | null>(null);
+  const [busy, setBusy] = useState<{ id: number; action: 'retry' | 'cancel' | 'delete' } | null>(null);
 
   // Live updates: upsert the item; unknown items (new batches) are prepended.
   useHubEvent('download', (d) => {
@@ -57,21 +57,36 @@ export function DownloadsPage() {
     filter === 'active' ? DOWNLOAD_ACTIVE.includes(x.status) : filter === 'problems' ? x.status === 'failed' || x.status === 'needs_review' : true,
   );
 
-  const clear = async () => {
-    setClearing(true);
-    const r = await attempt(() => api.clearDownloads());
-    setClearing(false);
+  const clear = async (scope?: 'failed') => {
+    setClearing(scope ?? 'finished');
+    const r = await attempt(() => api.clearDownloads(scope));
+    setClearing(null);
     if (r) {
-      toast(r.removed ? `Убрано из списка: ${r.removed}` : 'Нечего очищать', 'success');
-      res.setData((prev) => prev?.filter((x) => x.status !== 'done' && x.status !== 'cancelled'));
+      if (scope === 'failed') {
+        toast(r.removed ? `Удалено неуспешных: ${r.removed}` : 'Нечего очищать', 'success');
+        res.setData((prev) => prev?.filter((x) => x.status !== 'failed' && x.status !== 'needs_review'));
+      } else {
+        toast(r.removed ? `Убрано из списка: ${r.removed}` : 'Нечего очищать', 'success');
+        res.setData((prev) => prev?.filter((x) => x.status !== 'done' && x.status !== 'cancelled'));
+      }
     }
   };
 
   const act = async (item: DownloadItemOut, kind: 'retry' | 'cancel') => {
-    setBusyId(item.id);
+    setBusy({ id: item.id, action: kind });
     const r = await attempt(() => (kind === 'retry' ? api.retry(item.id) : api.cancel(item.id)));
-    setBusyId(null);
+    setBusy(null);
     if (r) res.setData((prev) => prev?.map((x) => (x.id === r.id ? { ...x, ...r } : x)));
+  };
+
+  const remove = async (item: DownloadItemOut) => {
+    setBusy({ id: item.id, action: 'delete' });
+    const r = await attempt(() => api.deleteDownload(item.id));
+    setBusy(null);
+    if (r) {
+      toast('Удалено', 'success');
+      res.setData((prev) => prev?.filter((x) => x.id !== item.id));
+    }
   };
 
   return (
@@ -85,7 +100,7 @@ export function DownloadsPage() {
           </span>
         }
         right={
-          <Button small variant="ghost" busy={clearing} disabled={!counts.finished} onClick={clear}>
+          <Button small variant="ghost" busy={clearing === 'finished'} disabled={clearing !== null || !counts.finished} onClick={() => clear()}>
             Очистить готовые
           </Button>
         }
@@ -114,6 +129,13 @@ export function DownloadsPage() {
           ]}
         />
       </div>
+      {counts.problems > 0 && (
+        <div className="flex justify-end px-4 pb-2">
+          <Button small variant="ghost" icon="trash" busy={clearing === 'failed'} disabled={clearing !== null} onClick={() => clear('failed')}>
+            Очистить неуспешные ({counts.problems})
+          </Button>
+        </div>
+      )}
 
       {res.loading ? (
         <SkeletonRows />
@@ -133,9 +155,10 @@ export function DownloadsPage() {
             <DownloadRow
               key={item.id}
               item={item}
-              busy={busyId === item.id}
+              busy={busy?.id === item.id ? busy.action : null}
               onRetry={() => act(item, 'retry')}
               onCancel={() => act(item, 'cancel')}
+              onDelete={() => remove(item)}
               onPlay={
                 canPlayAll() && item.status === 'done' && item.uid
                   ? () => playHubItems(doneItems(shown), doneItems(shown).findIndex((x) => x.ref === `lib:${item.uid}`))
@@ -154,12 +177,14 @@ function DownloadRow({
   busy,
   onRetry,
   onCancel,
+  onDelete,
   onPlay,
 }: {
   item: DownloadItemOut;
-  busy: boolean;
+  busy: 'retry' | 'cancel' | 'delete' | null;
   onRetry: () => void;
   onCancel: () => void;
+  onDelete: () => void;
   /** Done and in the library: plays it (and the finished ones around it) in the app's player. */
   onPlay?: () => void;
 }) {
@@ -193,11 +218,14 @@ function DownloadRow({
           {item.status === 'needs_review' && <div className="mt-1 text-xs font-medium text-warn">Нажмите, чтобы выбрать файл вручную</div>}
         </div>
       </Link>
-      <div className="flex shrink-0 flex-col items-center">
+      <div className="flex shrink-0 items-center">
         {active ? (
-          <IconButton icon="x" label="Отменить" busy={busy} onClick={onCancel} className="text-muted" />
+          <IconButton icon="x" label="Отменить" busy={busy === 'cancel'} onClick={onCancel} className="text-muted" />
         ) : problem || item.status === 'cancelled' ? (
-          <IconButton icon="refresh" label="Повторить" busy={busy} onClick={onRetry} className="text-muted" />
+          <>
+            <IconButton icon="refresh" label="Повторить" busy={busy === 'retry'} disabled={busy !== null} onClick={onRetry} className="text-muted" />
+            <IconButton icon="trash" label="Удалить" busy={busy === 'delete'} disabled={busy !== null} onClick={onDelete} className="text-muted" />
+          </>
         ) : onPlay ? (
           <IconButton icon="play" label={`Слушать «${item.title}»`} onClick={onPlay} className="!text-accent" />
         ) : item.status === 'done' ? (

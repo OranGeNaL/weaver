@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiError, isMetered, listenStreamUrl, request } from './client';
+import { ApiError, api, isMetered, listenStreamUrl, request } from './client';
 
 /** `q=mobile` (design §7, task 3.3): a metered or 2G/3G network asks the Hub for the light variant; a fast or unknown
  * network sends no `q` at all. */
@@ -44,5 +44,47 @@ describe('API error messages', () => {
       });
       await expect(request('GET', `/api/status-${status}`)).rejects.toBeInstanceOf(ApiError);
     }
+  });
+});
+
+describe('download deletion API', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('deletes one download item', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    await expect(api.deleteDownload(42)).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('/api/downloads/items/42');
+    expect(calls[0].init?.method).toBe('DELETE');
+    expect(calls[0].init?.body).toBeUndefined();
+  });
+
+  it('clears finished downloads without a body and failed ones with scope', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ removed: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    await expect(api.clearDownloads()).resolves.toEqual({ removed: 1 });
+    await expect(api.clearDownloads('failed')).resolves.toEqual({ removed: 1 });
+    expect(calls.map((x) => [x.url, x.init?.method])).toEqual([
+      ['/api/downloads/clear', 'POST'],
+      ['/api/downloads/clear', 'POST'],
+    ]);
+    expect(calls[0].init?.body).toBeUndefined();
+    expect(calls[1].init?.body).toBe(JSON.stringify({ scope: 'failed' }));
+    expect((calls[1].init?.headers as Record<string, string>)['Content-Type']).toBe('application/json');
   });
 });

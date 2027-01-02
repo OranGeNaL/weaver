@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import Integer, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import listen, rate_limits
-from app.api.schemas import DownloadBatchOut, DownloadIn, DownloadItemOut, DownloadTrackIn, RetryIn
+from app.api.schemas import ClearDownloadsIn, DownloadBatchOut, DownloadIn, DownloadItemOut, DownloadTrackIn, RetryIn
 from app.auth import current_user
 from app.candidate_tokens import CandidateTokenError, verify_candidate_token
 from app.catalog.models import split_ref
@@ -453,13 +453,72 @@ async def cancel(
     return out
 
 
-@router.post("/clear")
-async def clear(user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")):
+DELETABLE_STATUSES = ("failed", "needs_review", "cancelled")
+UNSUCCESSFUL_STATUSES = ("failed", "needs_review")
+
+
+async def _delete_items(s: AsyncSession, user_id: int, item_ids: list[int]) -> int:
+    """Delete a user's download queue records with their pending playlist adds and download jobs."""
+    if not item_ids:
+        return 0
+    await s.execute(
+        delete(Job).where(
+            Job.kind == "download_item",
+            cast(Job.payload_json["item_id"].astext, Integer).in_(item_ids),
+        )
+    )
+    # The FK cascades too; deleting explicitly keeps the result independent of the database's FK settings.
+    await s.execute(delete(PendingPlaylistAdd).where(PendingPlaylistAdd.download_item_id.in_(item_ids)))
     res = await s.execute(
         delete(DownloadItem)
-        .where(DownloadItem.user_id == user.id, DownloadItem.status.in_(("done", "cancelled")))
-        # Keep the anchors needed to put a reviewed song back in order. They can be cleared after it is resolved.
-        .where(~DownloadItem.id.in_(select(PendingPlaylistAdd.download_item_id)))
+        .where(DownloadItem.id.in_(item_ids), DownloadItem.user_id == user_id)
         .returning(DownloadItem.id)
     )
-    return {"removed": len(res.all())}
+    return len(res.all())
+
+
+@router.delete("/items/{item_id}")
+async def delete_item(
+    item_id: int, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
+):
+    item = await _own_item(s, user, item_id)
+    if item.status in ACTIVE_STATUSES:
+        raise HTTPException(409, "Нельзя удалить активную загрузку")
+    if item.status == "done":
+        raise HTTPException(409, "Нельзя удалить успешную загрузку")
+    if item.status not in DELETABLE_STATUSES:
+        raise HTTPException(409, "Эту загрузку нельзя удалить")
+    await _delete_items(s, user.id, [item.id])
+    return {"ok": True}
+
+
+@router.post("/clear")
+async def clear(
+    body: ClearDownloadsIn | None = Body(default=None),
+    user: User = Depends(current_user),
+    s: AsyncSession = Depends(get_session, scope="function"),
+):
+    scope = body.scope if body else "finished"
+    if scope == "failed":
+        ids = list(
+            (
+                await s.execute(
+                    select(DownloadItem.id).where(
+                        DownloadItem.user_id == user.id, DownloadItem.status.in_(UNSUCCESSFUL_STATUSES)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        removed = await _delete_items(s, user.id, ids)
+    else:
+        res = await s.execute(
+            delete(DownloadItem)
+            .where(DownloadItem.user_id == user.id, DownloadItem.status.in_(("done", "cancelled")))
+            # Keep the anchors needed to put a reviewed song back in order. They can be cleared after it is resolved.
+            .where(~DownloadItem.id.in_(select(PendingPlaylistAdd.download_item_id)))
+            .returning(DownloadItem.id)
+        )
+        removed = len(res.all())
+    return {"removed": removed}

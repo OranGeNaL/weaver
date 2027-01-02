@@ -224,7 +224,8 @@ is under way: show the ♥ filled.
 | POST | `/api/downloads/items/{id}/retry` | `RetryIn` (`candidate_index` from `candidates`, or a page `url`) → `DownloadItemOut` |
 
 | POST | `/api/downloads/items/{id}/cancel` | → `DownloadItemOut` |
-| POST | `/api/downloads/clear` | removes finished (`done`/`cancelled`) items from the list → `{removed}`. Items still needed as playlist order anchors are kept until earlier pending additions are resolved |
+| DELETE | `/api/downloads/items/{id}` | removes one of the current user's unsuccessful terminal downloads (`failed`/`needs_review`/`cancelled`) → `{ok: true}`. Only the download queue record is removed: its `download_item` jobs and pending playlist additions go too, while the library track, batch, import and mix stay (the import/mix link becomes `NULL`, their statuses are kept). Active downloads and `done` → `409` with a Russian `detail`; someone else's or a missing item → `404` «Загрузка не найдена». `DownloadItemOut`, statuses and SSE are unchanged |
+| POST | `/api/downloads/clear` | optional JSON body `{"scope": "finished" \| "failed"}` (default `finished`, backwards compatible with no body) → `{removed}`. `finished` removes `done`/`cancelled` items from the list (items still needed as playlist order anchors are kept until earlier pending additions are resolved). `failed` removes the current user's `failed`/`needs_review` items with their jobs/pending playlist additions and does not touch `done`/`cancelled`/active/foreign items |
 
 With Soulseek on (README, «Soulseek»: off unless `SLSKD_API_KEY`, `SLSKD_SLSK_USERNAME`, `SLSKD_SLSK_PASSWORD` are set),
 a download with a catalog record tries `provider=soulseek` first: only files of `soulseek.format` (FLAC by default),

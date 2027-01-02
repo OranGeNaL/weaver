@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { api, withQuery } from '../api/client';
 import type { DownloadItemOut } from '../api/types';
 import { CandidateRow } from '../components/candidate';
@@ -8,16 +8,17 @@ import { useHubEvent } from '../lib/events';
 import { DOWNLOAD_ACTIVE, fmtWhen, providerLabel, warningText } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { canPlayAll, playHubItems } from '../lib/player';
-import { Link } from '../lib/router';
-import { attempt } from '../lib/ui';
+import { Link, navigate } from '../lib/router';
+import { attempt, toast } from '../lib/ui';
 
 export function DownloadDetailPage({ id }: { id: number }) {
   const res = useAsync((s) => api.downloadItem(id, s), [id]);
   const [busy, setBusy] = useState<string | null>(null);
   const [url, setUrl] = useState('');
+  const deleted = useRef(false);
 
   useHubEvent('download', (d) => {
-    if (d.id !== id) return;
+    if (deleted.current || d.id !== id) return;
     // Status changed → candidates may have changed too; refetch the full detail.
     res.setData((prev) => (prev ? { ...prev, ...d, candidates: prev.candidates } : prev));
     if (d.status === 'needs_review' || d.status === 'failed' || d.status === 'done') res.reload(true);
@@ -47,6 +48,17 @@ export function DownloadDetailPage({ id }: { id: number }) {
     setBusy(key);
     apply(await attempt(fn));
     setBusy(null);
+  };
+
+  const remove = async () => {
+    setBusy('delete');
+    const r = await attempt(() => api.deleteDownload(item.id));
+    setBusy(null);
+    if (r) {
+      deleted.current = true;
+      toast('Удалено', 'success');
+      navigate('/downloads');
+    }
   };
 
   const submitUrl = (e: FormEvent) => {
@@ -90,10 +102,15 @@ export function DownloadDetailPage({ id }: { id: number }) {
               </Button>
             ) : (
               item.status !== 'done' && (
-                <Button small icon="refresh" busy={busy === 'retry'} onClick={() => run('retry', () => api.retry(item.id))}>
+                <Button small icon="refresh" busy={busy === 'retry'} disabled={busy !== null} onClick={() => run('retry', () => api.retry(item.id))}>
                   Повторить поиск
                 </Button>
               )
+            )}
+            {(item.status === 'failed' || item.status === 'needs_review' || item.status === 'cancelled') && (
+              <Button small variant="danger" icon="trash" busy={busy === 'delete'} disabled={busy !== null} onClick={remove}>
+                Удалить
+              </Button>
             )}
             {item.status === 'done' && item.uid && canPlayAll() && (
               <Button small variant="primary" icon="play" onClick={() => playHubItems([{ ref: `lib:${item.uid}`, title: item.title, artist: item.artist, album: item.album, cover_url: item.chosen?.cover_url, duration_s: null }], 0)}>

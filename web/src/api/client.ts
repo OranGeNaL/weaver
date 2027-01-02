@@ -317,7 +317,9 @@ export const api = {
   retry: (id: number, body: RetryIn = {}) =>
     request<DownloadItemOut>('POST', `/api/downloads/items/${id}/retry`, { json: body }),
   cancel: (id: number) => request<DownloadItemOut>('POST', `/api/downloads/items/${id}/cancel`),
-  clearDownloads: () => request<ClearOut>('POST', '/api/downloads/clear'),
+  deleteDownload: (id: number) => request<OkOut>('DELETE', `/api/downloads/items/${id}`),
+  clearDownloads: (scope?: 'finished' | 'failed') =>
+    request<ClearOut>('POST', '/api/downloads/clear', scope ? { json: { scope } } : {}),
 
   // library
   libAlbums: (q: string, offset = 0, limit = 50, signal?: AbortSignal) =>

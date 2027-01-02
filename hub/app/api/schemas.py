@@ -685,6 +685,10 @@ class RetryIn(BaseModel):
     url: str | None = None  # hitmoz/hitmos.fm song page or a YouTube link
 
 
+class ClearDownloadsIn(BaseModel):
+    scope: Literal["finished", "failed"] = "finished"
+
+
 # --- uploads -----------------------------------------------------------------------------
 
 
