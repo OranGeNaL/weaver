@@ -931,6 +931,104 @@ async def test_confident_candidate_is_downloaded(env):
     assert item["status"] == "done" and item["provider"] == "hitmoz" and env["fake"].fetched == 1
 
 
+async def test_russian_original_confident_candidate_is_downloaded(env, monkeypatch):
+    """Deezer lists the track in translit; Yandex finds the Cyrillic original. The provider searches by the
+    provider query (`pq`) and returns a confident Cyrillic candidate. Confidence must also be checked by `pq`
+    (the tag query keeps the Latin artist), otherwise the download falls into needs_review as below threshold."""
+    from app.catalog import yandex
+    from app.catalog.models import CatalogTrack
+    from app.providers.base import Candidate
+    from app.services import svc
+
+    dz = cast(Any, svc.deezer)
+    dz.more = [
+        CatalogTrack(
+            ref="dz:999",
+            source="dz",
+            id="999",
+            title="Gde nas net",
+            artist="Oxxxymiron",
+            artists=["Oxxxymiron"],
+            duration_s=4,
+            track_no=1,
+            disc_no=1,
+            explicit=False,
+        )
+    ]
+    queries: list[str] = []
+
+    def fake_yandex_search(text):
+        queries.append(text)
+        if "где нас нет" in text.lower():
+            return [{"artist": "Оксимирон", "title": "Где нас нет", "duration_s": 4}]
+        return []
+
+    async def passthrough(key, ttl_s, producer):
+        return await producer()
+
+    monkeypatch.setattr(yandex, "_search_tracks", fake_yandex_search)
+    monkeypatch.setattr(yandex, "cached", passthrough)
+    env["fake"].cands = lambda q: [
+        Candidate(
+            provider="hitmoz",
+            provider_id="ru1",
+            artist="Оксимирон",
+            title="Где нас нет",
+            duration_s=4,
+            bitrate_kbps=320,
+            page_url="https://hm.test/song/ru1",
+            download_url="https://hm.test/get/ru1",
+            upload_date=date(2019, 5, 1),
+        )
+    ]
+
+    item = await download_one(env["client"], {"artist": "Oxxxymiron", "title": "Gde nas net"})
+    assert item["status"] == "done", item
+    assert item["provider"] == "hitmoz" and env["fake"].fetched == 1
+    assert item["chosen"]["provider_id"] == "ru1"
+    assert any("где нас нет" in text.lower() for text in queries)
+
+
+async def test_soulseek_guard_without_trusted_tries_is_not_a_failed_download(env):
+    """An explicit Russian track and only a new Soulseek copy: the guard holds it back. No file was tried, so the
+    error must be the threshold message (without an empty download-failure reason)."""
+    from typing import Any, cast
+
+    from app.providers.base import Candidate
+    from app.services import svc
+
+    dz = cast(Any, svc.deezer)
+    dz.track = dz.track.model_copy(update={"explicit": True})
+    dz.album = dz.album.model_copy(update={"tracks": [dz.track]})
+    env["fake"].cands = lambda q: []
+    sls = FakeProvider(
+        "soulseek",
+        [
+            Candidate(
+                provider="soulseek",
+                provider_id="s1",
+                artist="Кино",
+                title="Группа крови",
+                duration_s=4,
+                bitrate_kbps=320,
+                page_url="https://sls.test/s1",
+                download_url="https://sls.test/get/s1",
+                upload_date=date(2026, 6, 1),
+                explicit=True,
+            )
+        ],
+        src=env["src"],
+        streams=False,
+    )
+    svc.providers["soulseek"] = sls
+
+    item = await download_one(env["client"], {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert "порог совпадения" in item["error"], item
+    assert not item["error"].rstrip().endswith(":")
+    assert sls.fetched == 0
+
+
 async def test_confident_candidate_fetch_failure_is_not_a_match_error(env, monkeypatch):
     from app.providers.base import ProviderError
 

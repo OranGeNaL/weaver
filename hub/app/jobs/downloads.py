@@ -380,11 +380,10 @@ async def handle_download_item(job: Job) -> None:
             if meta and (cands := await soulseek_candidates(pq, item_id)):
                 all_cands.extend(cands)
                 await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in all_cands[:MAX_SHOWN]])
-                confident = confident_matches(q, cands, mcfg)
-                if confident:
-                    had_confident = True
+                confident = confident_matches(pq, cands, mcfg)
                 tries = [c for c in confident if not guard or trusted_original(c, mcfg)][:MAX_TRIES_PER_PROVIDER]
                 if tries:
+                    had_confident = True
                     ok, last_reason = await try_candidates(item_id, user_id, q, meta, tries, stage, force)
                     if ok:
                         return
@@ -392,7 +391,7 @@ async def handle_download_item(job: Job) -> None:
 
             # the file the user has just listened to (GET /api/listen) goes first: they get what they heard
             heard = await listened_candidate(meta.get("track_ref"))
-            if heard and meta and is_confident_match(q, heard, mcfg) and (not guard or trusted_original(heard, mcfg)):
+            if heard and meta and is_confident_match(pq, heard, mcfg) and (not guard or trusted_original(heard, mcfg)):
                 had_confident = True
                 ok, last_reason = await try_candidates(item_id, user_id, q, meta, [heard], stage, force)
                 if ok:
@@ -406,7 +405,7 @@ async def handle_download_item(job: Job) -> None:
                 await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in all_cands[:MAX_SHOWN]])
                 if not meta or not cands:
                     continue  # without a catalog record we only collect candidates for the user (PLAN 8.5.3)
-                confident = confident_matches(q, cands, mcfg)
+                confident = confident_matches(pq, cands, mcfg)
                 if confident:
                     had_confident = True
                 tries = confident[:MAX_TRIES_PER_PROVIDER]
@@ -424,7 +423,7 @@ async def handle_download_item(job: Job) -> None:
                     shown = all_cands[: MAX_SHOWN - min(MAX_SHOWN_REUPLOADS, len(reups))] + reups[:MAX_SHOWN_REUPLOADS]
                     all_cands.extend(reups)
                     await update_item(item_id, candidates_json=[c.model_dump(mode="json") for c in shown])
-                    confident = confident_matches(q, reups, mcfg)
+                    confident = confident_matches(pq, reups, mcfg)
                     if confident:
                         had_confident = True
                         ok, reason = await try_candidates(
@@ -443,12 +442,13 @@ async def handle_download_item(job: Job) -> None:
     finally:
         cleanup_dir(stage)
 
+    reason = last_reason or "причина не указана"
     if chosen:
-        await update_item(item_id, status="needs_review", error=f"Не удалось скачать выбранный файл: {last_reason}")
+        await update_item(item_id, status="needs_review", error=f"Не удалось скачать выбранный файл: {reason}")
     elif not all_cands:
-        if had_confident and last_reason:
+        if had_confident:
             await update_item(
-                item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {last_reason}"
+                item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {reason}"
             )
         elif errors and len(errors) >= len(providers):
             raise RuntimeError("все источники недоступны: " + "; ".join(errors))
@@ -470,9 +470,7 @@ async def handle_download_item(job: Job) -> None:
             provider=None,
         )
     else:
-        await update_item(
-            item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {last_reason}"
-        )
+        await update_item(item_id, status="needs_review", error=f"Файл не скачался или не прошёл проверку: {reason}")
 
 
 async def soulseek_candidates(q: TrackQuery, item_id: int) -> list[Candidate]:
