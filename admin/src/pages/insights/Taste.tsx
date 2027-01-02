@@ -3,11 +3,11 @@ import { insightsApi, type TasteModel, type TasteOut, type TasteTrackRow } from 
 import { DivergingBar } from '../../components/charts/Weight';
 import { facetColor } from '../../components/charts/palette';
 import { Button, ErrorState, Loading, Notice, Segmented } from '../../components/ui';
-import { embedderLabel, fmtDec, fmtNum, fmtStamp, plural } from '../../lib/format';
+import { embedderLabel, fmtDec, fmtNum, fmtStamp, plural } from '../../lib/insightsFormat';
 import { useAsync, useDebounced } from '../../lib/hooks';
 import { setQuery, trackLink } from '../../lib/insights';
 import { attempt } from '../../lib/ui';
-import { navigate, useRoute } from '../../lib/router';
+import { navigate, useRoute } from '../../router';
 import { Block, Chips, Columns, Swatch, trackName } from './common';
 
 export const MODELS: Array<{ value: TasteModel; label: string }> = [

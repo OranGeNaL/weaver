@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { cx } from '../ui';
-import { fmtNum } from '../../lib/format';
+import { fmtNum } from '../../lib/insightsFormat';
 
 export interface Step {
   label: string;

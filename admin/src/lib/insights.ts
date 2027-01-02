@@ -1,5 +1,5 @@
 // Admin insight screens: the period and the filters live in the address (a reload by a new build keeps them).
-import { ROUTE_EVENT, useRoute } from './router';
+import { ROUTE_EVENT, useRoute } from '../router';
 
 export type PeriodKey = '7' | '30' | '90' | 'all';
 
@@ -30,7 +30,7 @@ export function periodOf(q: URLSearchParams): PeriodKey {
   return p === '7' || p === '90' || p === 'all' ? p : '30';
 }
 
-/** Changes the query of the current route in place: no history entry, no scroll to the top (unlike `navigate`). */
+/** Changes the query of the current route in place: no history entry, no scroll to the top. */
 export function setQuery(patch: Record<string, string | null | undefined>) {
   const raw = window.location.hash.replace(/^#/, '') || '/';
   const qi = raw.indexOf('?');
@@ -51,4 +51,4 @@ export function useQuery(): [URLSearchParams, typeof setQuery] {
 }
 
 /** A track key goes into an address only in the query, encoded (`nd:…`, `dz:…`, `file:…`). */
-export const trackLink = (userId: number, key: string) => `/admin/user/${userId}/track?key=${encodeURIComponent(key)}`;
+export const trackLink = (userId: number, key: string) => `/users/${userId}/track?key=${encodeURIComponent(key)}`;

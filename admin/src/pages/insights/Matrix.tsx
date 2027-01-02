@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { insightsApi, type MatrixOut } from '../../api/insights';
 import { WeightCell } from '../../components/charts/Weight';
 import { Button, ErrorState, Loading, PageHeader, Segmented } from '../../components/ui';
-import { fmtDec, fmtNum } from '../../lib/format';
+import { fmtDec, fmtNum } from '../../lib/insightsFormat';
 import { useAsync, useDebounced } from '../../lib/hooks';
 import { setQuery, trackLink } from '../../lib/insights';
-import { navigate, useRoute } from '../../lib/router';
+import { navigate, useRoute } from '../../router';
 import { attempt } from '../../lib/ui';
 import { Chips, ScrollTable } from './common';
 
@@ -48,7 +48,7 @@ export function TasteMatrixPage() {
 
   return (
     <div className="pb-6">
-      <PageHeader title="Веса песен у всех" back="/admin" sub={d ? `модель ${d.model} · ${fmtNum(d.total)} строк` : undefined} />
+      <PageHeader title="Веса песен у всех" back="/users" sub={d ? `модель ${d.model} · ${fmtNum(d.total)} строк` : undefined} />
       <div className="space-y-2 px-4 pb-2">
         <Segmented
           label="Строки"

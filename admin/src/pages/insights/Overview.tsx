@@ -2,10 +2,10 @@ import { insightsApi, type OverviewRow } from '../../api/insights';
 import { BarsByDay, type DayBar } from '../../components/charts/BarsByDay';
 import { seriesColor } from '../../components/charts/palette';
 import { ErrorState, IconButton, Loading, Notice, PageHeader } from '../../components/ui';
-import { fmtListened, fmtNum, fmtWhen } from '../../lib/format';
+import { fmtListened, fmtNum, fmtWhen } from '../../lib/insightsFormat';
 import { useAsync } from '../../lib/hooks';
 import { periodOf, periodRange } from '../../lib/insights';
-import { navigate, useRoute } from '../../lib/router';
+import { navigate, useRoute } from '../../router';
 import { Block, PeriodPicker, ScrollTable, Tile, Tiles } from './common';
 
 /** `/admin/insights` — all users: totals, listens by day stacked by user, a row per user. */
@@ -34,7 +34,7 @@ export function InsightsOverviewPage() {
 
   return (
     <div className="pb-6">
-      <PageHeader title="Аналитика пользователей" back="/admin" right={<IconButton icon="refresh" label="Обновить" onClick={() => res.reload()} />} />
+      <PageHeader title="Аналитика пользователей" back="/users" right={<IconButton icon="refresh" label="Обновить" onClick={() => res.reload()} />} />
       <PeriodPicker />
       {res.loading ? (
         <Loading />
@@ -59,7 +59,7 @@ export function InsightsOverviewPage() {
             <ScrollTable<OverviewRow>
               rows={users}
               rowKey={(r) => r.user.id}
-              onRow={(r) => navigate(`/admin/user/${r.user.id}?tab=listening${p !== '30' ? `&p=${p}` : ''}`)}
+              onRow={(r) => navigate(`/users/${r.user.id}?tab=listening${p !== '30' ? `&p=${p}` : ''}`)}
               cols={[
                 { label: 'Имя', cell: (r) => (r.user.excluded ? `${r.user.username} (вне итогов)` : r.user.username) },
                 { label: 'Прослуш.', cell: (r) => fmtNum(r.counted_listens), align: 'right' },

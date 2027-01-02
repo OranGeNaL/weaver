@@ -1,8 +1,5 @@
 import type {
-  AdminUserDetailOut,
-  AdminUsersOut,
   AlbumCreateIn,
-  AlbumMergeIn,
   AlbumOut,
   AlbumPatchIn,
   ArtistPageOut,
@@ -23,8 +20,6 @@ import type {
   ImportItemsOut,
   ImportOut,
   ImportStartIn,
-  InviteIn,
-  InviteOut,
   LibAlbumOut,
   LibTrackOut,
   ListenOut,
@@ -53,13 +48,11 @@ import type {
   SearchTracksOut,
   SpotifyImportSyncOut,
   SpotifyLinkOut,
-  SoulseekStatusOut,
   StarIn,
   StarOut,
   StarredOut,
   TasteOnboardingOut,
   TrackPatchIn,
-  TracksMoveIn,
   UploadCommitIn,
   UploadCommitOut,
   UploadOut,
@@ -272,18 +265,6 @@ export const api = {
   emailRegister: (body: EmailRegisterIn) => request<MeOut>('POST', '/api/auth/email/register', { json: body }),
   unlinkGoogle: () => request<MeOut>('DELETE', '/api/auth/google/link'),
 
-  // admin
-  adminUsers: (signal?: AbortSignal) => request<AdminUsersOut>('GET', '/api/admin/users', { signal }),
-  adminUser: (id: number, signal?: AbortSignal) => request<AdminUserDetailOut>('GET', `/api/admin/users/${id}`, { signal }),
-  invites: (signal?: AbortSignal) => request<InviteOut[]>('GET', '/api/admin/invites', { signal }),
-  createInvite: (body: InviteIn) => request<InviteOut>('POST', '/api/admin/invites', { json: body }),
-  deleteInvite: (id: number) => request<OkOut>('DELETE', `/api/admin/invites/${id}`),
-
-  soulseekStatus: (search = false, signal?: AbortSignal) =>
-    search
-      ? request<SoulseekStatusOut>('POST', '/api/system/soulseek/search', { json: {}, signal })
-      : request<SoulseekStatusOut>('GET', '/api/system/soulseek', { signal }),
-
   // search / catalog
   search: (q: string, signal?: AbortSignal) => cachedGet<SearchOut>(withQuery('/api/search', { q }), signal),
   spotifyLink: (url: string, signal?: AbortSignal) =>
@@ -330,16 +311,8 @@ export const api = {
   createAlbum: (body: AlbumCreateIn) => request<LibAlbumOut>('POST', '/api/library/albums', { json: body }),
   patchAlbum: (id: number, body: AlbumPatchIn) =>
     request<LibAlbumOut>('PATCH', `/api/library/albums/${id}`, { json: body }),
-  setAlbumCover: (id: number, file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    return request<LibAlbumOut>('PUT', `/api/library/albums/${id}/cover`, { form });
-  },
-  mergeAlbums: (body: AlbumMergeIn) => request<LibAlbumOut>('POST', '/api/library/albums/merge', { json: body }),
-  moveTracks: (body: TracksMoveIn) => request<LibAlbumOut>('POST', '/api/library/tracks/move', { json: body }),
   patchTrack: (id: number, body: TrackPatchIn) =>
     request<LibTrackOut>('PATCH', `/api/library/tracks/${id}`, { json: body }),
-  deleteTrack: (id: number) => request<OkOut>('DELETE', `/api/library/tracks/${id}`),
   star: (body: StarIn, signal?: AbortSignal) => request<StarOut>('POST', '/api/star', { json: body, signal }),
   starred: (signal?: AbortSignal) => request<StarredOut>('GET', '/api/starred', { signal }),
 
@@ -354,7 +327,6 @@ export const api = {
   mixToday: (signal?: AbortSignal) => request<MixTodayOut>('GET', '/api/mixes/today', { signal }),
   mix: (id: number, signal?: AbortSignal) => request<MixOut>('GET', `/api/mixes/${id}`, { signal }),
   mixSettings: (body: MixSettingsIn) => request<MixSettingsOut>('PUT', '/api/mixes/settings', { json: body }),
-  rebuildMix: () => request<{ queued: boolean }>('POST', '/api/mixes/rebuild', { json: {} }),
   tasteOnboarding: (q?: string, signal?: AbortSignal) =>
     request<TasteOnboardingOut>('GET', withQuery('/api/taste/onboarding', { q }), { signal }),
   pickArtists: (artist_refs: string[]) => request<MixSettingsOut>('POST', '/api/taste/artists', { json: { artist_refs } }),

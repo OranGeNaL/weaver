@@ -68,61 +68,6 @@ export interface EmailRegisterIn extends RegisterIn {
   email: string;
 }
 
-// --- admin ---------------------------------------------------------------------------------
-
-export interface InviteIn {
-  note: string;
-  days?: number | null;
-}
-
-export interface InviteOut {
-  id: number;
-  code: string;
-  note: string;
-  status: 'active' | 'used' | 'expired';
-  created_at: string;
-  expires_at: string;
-  used_at: string | null;
-  used_by: string | null;
-}
-
-export interface AdminUserOut {
-  id: number | null;
-  username: string;
-  name: string;
-  is_admin: boolean;
-  in_hub: boolean;
-  created_at: string | null;
-  last_seen_at: string | null;
-  google_email: string | null;
-  email?: string | null;
-  invite_note: string | null;
-  ai_cost_usd: number;
-  ai_cost_30d_usd: number;
-  ai_requests: number;
-  ai_last_at: string | null;
-  downloads_done: number;
-  downloads_failed: number;
-  downloads_active: number;
-  tracks_added: number;
-  uploads: number;
-  starred_songs: number | null;
-  playlists: number | null;
-}
-
-export interface AdminUsersOut {
-  users: AdminUserOut[];
-  ai_cost_usd: number;
-  ai_cost_30d_usd: number;
-  library_tracks: number;
-}
-
-export interface AdminUserDetailOut extends AdminUserOut {
-  ai_months: Array<{ month: string; cost_usd: number; requests: number }>;
-  ai_recent: Array<{ kind: string; tokens_in: number; tokens_out: number; cost_usd: number; created_at: string }>;
-  recent_downloads: Array<{ artist: string; title: string; status: string; created_at: string }>;
-}
-
 export interface OkOut {
   ok: boolean;
 }
@@ -939,12 +884,6 @@ export interface HubEventMap {
 }
 
 // --- misc ---------------------------------------------------------------------------------------
-
-export interface SoulseekStatusOut {
-  state: 'disabled' | 'unreachable' | 'auth_error' | 'connecting' | 'disconnected' | 'ready';
-  search_matches: number | null;
-  search_error: boolean;
-}
 
 export interface HealthOut {
   capabilities?: string[];

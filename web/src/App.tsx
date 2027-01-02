@@ -15,12 +15,6 @@ import { setAssistantOwner } from './pages/AssistantChat';
 import { startNotificationWatcher, stopNotificationWatcher } from './lib/notify';
 import { SessionContext } from './lib/session';
 import { matchPath, navigate, useRoute, type Route } from './lib/router';
-import { AdminPage } from './pages/Admin';
-import { AdminUserPage } from './pages/AdminUser';
-import { TasteMatrixPage } from './pages/insights/Matrix';
-import { InsightsOverviewPage } from './pages/insights/Overview';
-import { MixDetailPage, WaveDetailPage } from './pages/insights/Recs';
-import { TrackWeightPage } from './pages/insights/Track';
 import { AlbumPage } from './pages/Album';
 import { ArtistPage } from './pages/Artist';
 import { AssistantChatsPage, AssistantPage } from './pages/Assistant';
@@ -92,13 +86,6 @@ const ROUTES: RouteDef[] = [
   ],
   ['/more', 'more', () => <MorePage />],
   ['/password', 'more', () => <PasswordPage />],
-  ['/admin', 'more', () => <AdminPage />],
-  ['/admin/user/:id', 'more', (p) => <AdminUserPage key={p.id} id={Number(p.id)} />],
-  ['/admin/insights', 'more', () => <InsightsOverviewPage />],
-  ['/admin/taste', 'more', () => <TasteMatrixPage />],
-  ['/admin/user/:id/track', 'more', (p) => <TrackWeightPage key={p.id} userId={Number(p.id)} />],
-  ['/admin/mix/:id', 'more', (p) => <MixDetailPage key={p.id} id={Number(p.id)} />],
-  ['/admin/wave/:sid', 'more', (p) => <WaveDetailPage key={p.sid} sid={p.sid} />],
   ['/share', null, () => <SharePage />],
 ];
 
@@ -248,11 +235,9 @@ export function App() {
 
   // the full player covers the screen: no mini player and tab bar under it, so no room kept for them
   const fullPlayer = route.path === '/player';
-  // the admin's analytics are wide (tables, two columns on a desktop)
-  const wide = route.path.startsWith('/admin/');
   return (
     <SessionContext.Provider value={{ me, logout, refreshMe }}>
-      <main className={cx('mx-auto min-h-dvh', wide ? 'max-w-6xl' : 'max-w-2xl', !fullPlayer && 'pb-[calc(var(--tabbar-h)+16px+env(safe-area-inset-bottom))]')}>
+      <main className={cx('mx-auto min-h-dvh max-w-2xl', !fullPlayer && 'pb-[calc(var(--tabbar-h)+16px+env(safe-area-inset-bottom))]')}>
         {resolved?.node}
         {!fullPlayer && <PlayerSpacer />}
       </main>

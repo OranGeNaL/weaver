@@ -1,4 +1,4 @@
-import { fmtNum } from '../../lib/format';
+import { fmtNum } from '../../lib/insightsFormat';
 
 export interface Share {
   id: string;

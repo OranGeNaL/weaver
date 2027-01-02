@@ -8,7 +8,7 @@ describe('sectionOf', () => {
     }
   });
 
-  it('groups downloads, library, assistant, admin, import, upload, more, share, home and player', () => {
+  it('groups downloads, library, assistant, import, upload, more, share, home and player', () => {
     expect(sectionOf('/downloads')).toBe('downloads');
     expect(sectionOf('/downloads/123')).toBe('downloads');
     expect(sectionOf('/library')).toBe('library');
@@ -24,10 +24,11 @@ describe('sectionOf', () => {
     expect(sectionOf('/assistant?chat=3')).toBe('assistant');
     expect(sectionOf('/assistant/12')).toBe('assistant');
     expect(sectionOf('/assistant/chats')).toBe('assistant');
-    expect(sectionOf('/admin')).toBe('admin');
-    expect(sectionOf('/admin/user/3?tab=taste')).toBe('admin');
-    expect(sectionOf('/admin/mix/4')).toBe('admin');
-    expect(sectionOf('/admin/wave/s1')).toBe('admin');
+    // admin lives in the separate /admin/ panel: these routes are unknown in the PWA
+    expect(sectionOf('/admin')).toBe('other');
+    expect(sectionOf('/admin/user/3?tab=taste')).toBe('other');
+    expect(sectionOf('/admin/mix/4')).toBe('other');
+    expect(sectionOf('/admin/wave/s1')).toBe('other');
     expect(sectionOf('/import')).toBe('import');
     expect(sectionOf('/import/9/items?c=2')).toBe('import');
     expect(sectionOf('/upload')).toBe('upload');
@@ -50,7 +51,7 @@ describe('shouldHistoryBack', () => {
       shouldHistoryBack('/artist/dz:2?x=1', { idx: 5, from: '/album/dz:1?q=y', fromSection: 'catalog' }),
     ).toBe(true);
     expect(
-      shouldHistoryBack('/admin/user/4/track?key=a', { idx: 7, from: '/admin/insights', fromSection: 'admin' }),
+      shouldHistoryBack('/library/album/4', { idx: 7, from: '/library', fromSection: 'library' }),
     ).toBe(true);
   });
 
@@ -84,9 +85,9 @@ describe('shouldHistoryBack', () => {
   });
 
   it('treats a query-only replace/redirect chain as the same route section', () => {
-    // Search/Library/Admin sync their query with replaceState, which keeps `from`/`fromSection`.
+    // Search/Library sync their query with replaceState, which keeps `from`/`fromSection`.
     expect(
-      shouldHistoryBack('/admin/user/3?tab=taste', { idx: 4, from: '/admin', fromSection: 'admin' }),
+      shouldHistoryBack('/library/album/5?tab=taste', { idx: 4, from: '/library', fromSection: 'library' }),
     ).toBe(true);
     // parseHash accepts both a plain route and a hash string.
     expect(parseHash('#/search?q=x').full).toBe('/search?q=x');

@@ -3,10 +3,10 @@ import { insightsApi, type MapLayer, type MapOut, type MapPoint } from '../../ap
 import { ScatterMap, type Anchor, type Dot } from '../../components/charts/ScatterMap';
 import { facetColor } from '../../components/charts/palette';
 import { Button, ErrorState, Loading, Notice, Segmented, Sheet, cx } from '../../components/ui';
-import { fmtDec, fmtStamp, mapReasonLabel, outcomeLabel, seedKindLabel } from '../../lib/format';
+import { fmtDec, fmtStamp, mapReasonLabel, outcomeLabel, seedKindLabel } from '../../lib/insightsFormat';
 import { useAsync } from '../../lib/hooks';
 import { setQuery, trackLink } from '../../lib/insights';
-import { Link, navigate, useRoute } from '../../lib/router';
+import { Link, navigate, useRoute } from '../../router';
 import { MODELS, modelOf } from './Taste';
 import { Swatch, trackName } from './common';
 import type { TasteModel } from '../../api/insights';
@@ -178,8 +178,8 @@ function TasteMap({ d, userId, layout, layers }: { d: MapOut; userId: number; la
         {d.truncated ? ' Показаны не все песни профиля — самые весомые.' : ''}
       </p>
       <p className="mt-1 text-xs text-muted">
-        {d.mix_id != null ? <Link to={`/admin/mix/${d.mix_id}`} className="text-accent">Микс на карте</Link> : 'Микса нет'} ·{' '}
-        {d.wave_id ? <Link to={`/admin/wave/${encodeURIComponent(d.wave_id)}`} className="text-accent">Сессия волны</Link> : 'сессии волны нет'}
+        {d.mix_id != null ? <Link to={`/mix/${d.mix_id}`} className="text-accent">Микс на карте</Link> : 'Микса нет'} ·{' '}
+        {d.wave_id ? <Link to={`/wave/${encodeURIComponent(d.wave_id)}`} className="text-accent">Сессия волны</Link> : 'сессии волны нет'}
       </p>
 
       {d.missing.length > 0 && (

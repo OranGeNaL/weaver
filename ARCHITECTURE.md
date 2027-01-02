@@ -571,7 +571,6 @@ web/src/
   api/
     client.ts        — fetch, cache, ошибки, upload, stream URL
     types.ts         — контракт API
-    insights.ts      — admin insights API
   lib/               — состояние и поведение
   components/        — переиспользуемые UI-блоки
   pages/             — экраны
@@ -619,9 +618,22 @@ web/src/
 - `TrackMenu`, `LikeButton`, `candidate`;
 - `catalog`, `pickers`, `ui`;
 - `Wave`, `WaveHero`, `WaveGlow`;
-- `charts/*` — BarsByDay, Funnel, Heatmap, ScatterMap, ShareBar, Weight.
 
-### 8.5. Service worker
+### 8.5. Админ-панель `/admin/`
+
+Администрирование полностью вынесено из PWA в отдельную Vite-сборку `admin/` (раздаётся Hub по `/admin/`).
+PWA не содержит маршрутов `/admin*`, раздела «Пользователи и приглашения», админ-аналитики, Soulseek-диагностики и
+админ-инструментов библиотеки; в `web/src` нет вызовов `/api/admin/*`.
+
+Экраны админ-панели (hash-роутер `admin/src/router.tsx`): настройки инстанса (`#/settings/*`), пользователи и
+приглашения (`#/users`, `#/users/<id>?tab=...`), глобальная аналитика (`#/insights`), веса песен (`#/taste`),
+разложение веса трека (`#/users/<id>/track?key=...`), детали микса/волны (`#/mix/<id>`, `#/wave/<sid>`),
+диагностика (`#/diagnostics`: Soulseek, `/healthz`, smoke-проверка провайдеров) и OIDC-провайдеры (`#/oidc`).
+Графики аналитики — SVG/CSS-токены (`admin/src/components/charts/*`), без внешних ресурсов. Управление
+библиотекой/файлами (merge/move/delete/cover, загрузка в существующий альбом) перенесено из PWA в отдельный
+change `add-admin-storage-management`; серверные endpoint'ы и capability `library_admin_edit_v1` сохранены.
+
+### 8.6. Service worker
 
 Файл: `web/public/sw.js`.
 
@@ -632,7 +644,7 @@ web/src/
 - Обрабатывает клики по уведомлениям.
 - BUILD_ID вставляется Vite при сборке.
 
-### 8.6. Интеграция с Android
+### 8.7. Интеграция с Android
 
 Через `window.WeaverAndroid`:
 

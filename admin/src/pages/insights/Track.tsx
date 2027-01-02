@@ -1,15 +1,15 @@
 import { insightsApi, type Contribution, type TasteTrackOut } from '../../api/insights';
 import { facetColor } from '../../components/charts/palette';
 import { ErrorState, Loading, Notice, PageHeader, Segmented, cx } from '../../components/ui';
-import { contributionLabel, fmtDate, fmtDec, fmtStamp, outcomeLabel, plural, sourceLabel } from '../../lib/format';
+import { contributionLabel, fmtDate, fmtDec, fmtStamp, outcomeLabel, plural, sourceLabel } from '../../lib/insightsFormat';
 import { useAsync } from '../../lib/hooks';
 import { setQuery } from '../../lib/insights';
-import { Link, useRoute } from '../../lib/router';
+import { Link, useRoute } from '../../router';
 import { MODELS, facetRanks, modelOf } from './Taste';
 import { Block, Columns, Line, Swatch, trackName } from './common';
 import type { TasteModel } from '../../api/insights';
 
-/** `/admin/user/:id/track?key=` — why a song weighs what it does, down to single events. */
+/** `/users/:id/track?key=` — why a song weighs what it does, down to single events. */
 export function TrackWeightPage({ userId }: { userId: number }) {
   const q = useRoute().query;
   const key = q.get('key') ?? '';
@@ -20,7 +20,7 @@ export function TrackWeightPage({ userId }: { userId: number }) {
   const t = res.data;
   return (
     <div className="pb-6">
-      <PageHeader title={t ? trackName({ artist: t.artist?.name, title: t.title }) : 'Вес песни'} back={`/admin/user/${userId}?tab=taste`} />
+      <PageHeader title={t ? trackName({ artist: t.artist?.name, title: t.title }) : 'Вес песни'} back={`/users/${userId}?tab=taste`} />
       <div className="px-4 pb-2">
         <Segmented<TasteModel> label="Модель" value={model} options={MODELS} onChange={(v) => setQuery({ model: v === 'v2' ? null : v })} />
       </div>
@@ -126,7 +126,7 @@ function Body({ t, facets }: { t: TasteTrackOut; facets: Array<{ id: string; art
           <ul className="divide-y divide-line/50">
             {t.mixes.map((m) => (
               <li key={`m${m.mix_id}:${m.position}`}>
-                <Link to={`/admin/mix/${m.mix_id}`} className="flex min-h-11 items-center gap-3 py-1.5 hover:bg-fg/5">
+                <Link to={`/mix/${m.mix_id}`} className="flex min-h-11 items-center gap-3 py-1.5 hover:bg-fg/5">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm">
                       Микс {fmtDate(m.created_at)} №{m.position + 1}
@@ -143,7 +143,7 @@ function Body({ t, facets }: { t: TasteTrackOut; facets: Array<{ id: string; art
             ))}
             {t.waves.map((w) => (
               <li key={`w${w.session_id}:${w.position}`}>
-                <Link to={`/admin/wave/${encodeURIComponent(w.session_id)}`} className="flex min-h-11 items-center gap-3 py-1.5 hover:bg-fg/5">
+                <Link to={`/wave/${encodeURIComponent(w.session_id)}`} className="flex min-h-11 items-center gap-3 py-1.5 hover:bg-fg/5">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm">
                       Волна {fmtStamp(w.first_handed_at)} · {w.position + 1}-й

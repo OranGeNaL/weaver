@@ -18,10 +18,13 @@ import type {
   InsightsWavesOut,
   InviteIn,
   InviteOut,
+  HealthzOut,
   LoginIn,
   MeOut,
   OidcProvidersOut,
   OkOut,
+  SoulseekStatusOut,
+  SystemHealthOut,
   TasteModel,
 } from './types';
 
@@ -66,6 +69,8 @@ async function errorFromResponse(response: Response): Promise<ApiError> {
 
 const NO_REFRESH = ['/api/auth/login', '/api/auth/refresh', '/api/auth/logout'];
 
+export const UNAUTHORIZED_EVENT = 'hm:admin-unauthorized';
+
 async function refreshSession(): Promise<boolean> {
   try {
     const response = await fetch('/api/auth/refresh', {
@@ -83,6 +88,7 @@ async function refreshSession(): Promise<boolean> {
 interface RequestOptions {
   body?: unknown;
   retried?: boolean;
+  signal?: AbortSignal;
 }
 
 export async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
@@ -92,17 +98,20 @@ export async function request<T>(method: string, path: string, options: RequestO
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
-  const response = await fetch(path, { method, headers, body, credentials: 'include', cache: 'no-store' });
+  const response = await fetch(path, { method, headers, body, credentials: 'include', cache: 'no-store', signal: options.signal });
   if (response.status === 401 && !options.retried && !NO_REFRESH.some((prefix) => path.startsWith(prefix))) {
     if (await refreshSession()) {
-      return request<T>(method, path, { body: options.body, retried: true });
+      return request<T>(method, path, { body: options.body, retried: true, signal: options.signal });
     }
+  }
+  if (response.status === 401 && !NO_REFRESH.some((prefix) => path.startsWith(prefix))) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   }
   if (!response.ok) throw await errorFromResponse(response);
   return (await response.json()) as T;
 }
 
-function withQuery(path: string, params: Record<string, string | number | undefined | null>): string {
+export function withQuery(path: string, params: Record<string, string | number | boolean | undefined | null>): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
@@ -110,6 +119,8 @@ function withQuery(path: string, params: Record<string, string | number | undefi
   const text = query.toString();
   return text ? `${path}?${text}` : path;
 }
+
+export const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
 export const api = {
   login: (body: LoginIn) => request<MeOut>('POST', '/api/auth/login', { body }),
@@ -125,8 +136,8 @@ export const api = {
   },
   rollback: (body: AdminSettingsRollbackIn) =>
     request<AdminSettingsOut>('POST', '/api/admin/settings/rollback', { body }),
-  adminUsers: () => request<AdminUsersOut>('GET', '/api/admin/users'),
-  adminUser: (id: number) => request<AdminUserDetailOut>('GET', `/api/admin/users/${id}`),
+  adminUsers: (signal?: AbortSignal) => request<AdminUsersOut>('GET', '/api/admin/users', { signal }),
+  adminUser: (id: number, signal?: AbortSignal) => request<AdminUserDetailOut>('GET', `/api/admin/users/${id}`, { signal }),
   invites: () => request<InviteOut[]>('GET', '/api/admin/invites'),
   createInvite: (body: InviteIn) => request<InviteOut>('POST', '/api/admin/invites', { body }),
   deleteInvite: (id: number) => request<OkOut>('DELETE', `/api/admin/invites/${id}`),
@@ -157,6 +168,12 @@ export const api = {
       'GET',
       withQuery('/api/admin/oidc/providers/history', { limit, before }),
     ),
+  soulseekStatus: (search = false, signal?: AbortSignal) =>
+    search
+      ? request<SoulseekStatusOut>('POST', '/api/system/soulseek/search', { body: {}, signal })
+      : request<SoulseekStatusOut>('GET', '/api/system/soulseek', { signal }),
+  health: () => request<SystemHealthOut>('GET', '/api/system/health'),
+  healthz: () => request<HealthzOut>('GET', '/healthz'),
 };
 
 export function errorMessage(error: unknown): string {

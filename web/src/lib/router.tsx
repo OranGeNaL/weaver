@@ -60,7 +60,6 @@ export function sectionOf(path: string): string {
   if (p === '/downloads' || p.startsWith('/downloads/')) return 'downloads';
   if (p === '/library' || p.startsWith('/library/') || p === '/liked' || p === '/artists' || p.startsWith('/artists/') || p === '/lib' || p.startsWith('/lib/') || p === '/playlists' || p === '/playlist' || p.startsWith('/playlist/')) return 'library';
   if (p === '/assistant' || p.startsWith('/assistant/')) return 'assistant';
-  if (p === '/admin' || p.startsWith('/admin/')) return 'admin';
   if (p === '/import' || p.startsWith('/import/')) return 'import';
   if (p === '/upload' || p.startsWith('/upload/')) return 'upload';
   if (p === '/more' || p === '/password') return 'more';

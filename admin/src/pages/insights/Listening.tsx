@@ -4,10 +4,10 @@ import { Heatmap } from '../../components/charts/Heatmap';
 import { SOURCE_GROUPS, seriesColor, sourceGroup } from '../../components/charts/palette';
 import { ShareBar } from '../../components/charts/ShareBar';
 import { ErrorState, Loading, Notice } from '../../components/ui';
-import { fmtDay, fmtListened, fmtNum, fmtPct, fmtStamp, fmtWhen, plural, seedKindLabel, sourceLabel, waveOriginLabel } from '../../lib/format';
+import { fmtDay, fmtListened, fmtNum, fmtPct, fmtStamp, fmtWhen, plural, seedKindLabel, sourceLabel, waveOriginLabel } from '../../lib/insightsFormat';
 import { useAsync } from '../../lib/hooks';
 import { periodOf, periodRange, trackLink } from '../../lib/insights';
-import { navigate, useRoute } from '../../lib/router';
+import { navigate, useRoute } from '../../router';
 import { Block, Columns, Line, PeriodPicker, ScrollTable, ShowAll, Tile, Tiles, trackName } from './common';
 
 /** Shares of a code → count map, colored by rank. */

@@ -9,7 +9,6 @@ import { useAsync, useDebounced, useInterval } from '../lib/hooks';
 import { listen } from '../lib/listen';
 import { canPlayAll, playTracks } from '../lib/player';
 import { Link, goBack, navigate } from '../lib/router';
-import { useSession } from '../lib/session';
 import { attempt, toast } from '../lib/ui';
 
 /** «Микс дня» (MIXES.md 6.4): the card at the top of the catalog, the mix's page and «Что вы слушаете?» for a user
@@ -116,29 +115,19 @@ export function MixCard() {
 }
 
 export function MixPage({ id }: { id: number }) {
-  const { me } = useSession();
   // an unknown mix (an old link) is null: the page goes to today's
   const res = useAsync((s) => Promise.all([api.mix(id, s).catch((e) => (e instanceof ApiError && e.status === 404 ? null : Promise.reject(e))), api.mixToday(s)]), [id]);
-  const [rebuilding, setRebuilding] = useState(false);
   const [modeBusy, setModeBusy] = useState(false);
   const mix: MixOut | null | undefined = res.data?.[0];
   const today: MixTodayOut | undefined = res.data?.[1];
   const settings = today?.settings;
-  const building = rebuilding || !!today?.building;
+  const building = !!today?.building;
   const current = !!today?.mix && today.mix.id === id;
 
   useInterval(() => res.reload(true), mix && (building || mix.ready < mix.total) ? (building ? BUILD_POLL_MS : POLL_MS) : null);
   useEffect(() => {
     if (res.data && !res.data[0] && today?.mix) navigate(`/mix/${today.mix.id}`, { replace: true });
   }, [res.data, today]);
-  // a new mix replaced this one: go there
-  useEffect(() => {
-    if (!rebuilding || !today?.mix || today.mix.id === id) return;
-    setRebuilding(false);
-    toast('Новый микс готов', 'success');
-    navigate(`/mix/${today.mix.id}`, { replace: true });
-  }, [rebuilding, today, id]);
-
   if (res.loading && !res.data) return <SkeletonRows n={8} />;
   if (res.error && !res.data) return <ErrorState text={res.error} onRetry={() => res.reload()} />;
   if (res.data && !mix && !today?.mix) return <ErrorState text="Микс не найден" />;
@@ -161,15 +150,7 @@ export function MixPage({ id }: { id: number }) {
     setModeBusy(false);
     if (!st) return;
     res.setData((prev) => (prev ? [prev[0], { ...prev[1], settings: st }] : prev));
-    toast(me.is_admin ? 'Режим сменится в следующем миксе — или соберите заново сейчас' : `Режим сменится в следующем миксе, в ${st.mix_hour}:00`, 'success');
-  };
-
-  const rebuild = async () => {
-    const r = await attempt(() => api.rebuildMix());
-    if (!r) return;
-    setRebuilding(true);
-    toast(r.queued ? 'Собираем новый микс — пара минут' : 'Микс уже собирается', 'info');
-    res.reload(true);
+    toast(`Режим сменится в следующем миксе, в ${st.mix_hour}:00`, 'success');
   };
 
   return (
@@ -203,7 +184,7 @@ export function MixPage({ id }: { id: number }) {
 
       <div className="px-4 pb-2">{playAll && <Button variant="primary" icon="play" block onClick={playAll}>Слушать всё</Button>}</div>
 
-      {current && <MixModes settings={settings} busy={modeBusy} building={building} isAdmin={me.is_admin} onMode={setMode} onRebuild={rebuild} />}
+      {current && <MixModes settings={settings} busy={modeBusy} onMode={setMode} />}
 
       <section aria-label="Песни микса" className="pt-2">
         {tracks.map((t) => (
@@ -218,17 +199,11 @@ export function MixPage({ id }: { id: number }) {
 function MixModes({
   settings,
   busy,
-  building,
-  isAdmin,
   onMode,
-  onRebuild,
 }: {
   settings: MixSettingsOut;
   busy: boolean;
-  building: boolean;
-  isAdmin: boolean;
   onMode: (m: MixMode) => void;
-  onRebuild: () => void;
 }) {
   const hint = MODES.find((m) => m.value === settings.mode)?.hint;
   return (
@@ -241,11 +216,6 @@ function MixModes({
       <p className="mt-2 text-[13px] text-muted">
         {hint}. Новый микс — каждый день в {settings.mix_hour}:00.
       </p>
-      {isAdmin && (
-        <Button small icon="refresh" className="mt-3" busy={building} onClick={onRebuild}>
-          {building ? 'Собирается…' : 'Собрать заново'}
-        </Button>
-      )}
     </section>
   );
 }

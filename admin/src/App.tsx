@@ -1,14 +1,19 @@
 import { Component, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ApiError, api, errorMessage } from './api/client';
+import { ApiError, UNAUTHORIZED_EVENT, api, errorMessage } from './api/client';
 import type { AdminSettingOut, AdminSettingsHistoryOut, AdminSettingsOut, MeOut } from './api/types';
 import { SettingCard } from './components/SettingCard';
 import { Banner, Spinner } from './components/ui';
 import { GROUP_TITLES } from './format';
+import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { HistoryPanel } from './pages/HistoryPanel';
 import { LoginPage } from './pages/LoginPage';
 import { OidcPage } from './pages/OidcPage';
 import { UserDetailPage } from './pages/UserDetailPage';
 import { UsersPage } from './pages/UsersPage';
+import { MixDetailPage, WaveDetailPage } from './pages/insights/Recs';
+import { TasteMatrixPage } from './pages/insights/Matrix';
+import { InsightsOverviewPage } from './pages/insights/Overview';
+import { TrackWeightPage } from './pages/insights/Track';
 import { navigateHash, useRoute } from './router';
 
 function matchesSearch(setting: AdminSettingOut, needle: string, sectionTitle: string): boolean {
@@ -45,6 +50,12 @@ function AppInner() {
   }, []);
 
   useEffect(boot, [boot]);
+
+  useEffect(() => {
+    const onUnauthorized = () => setMe(null);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -349,6 +360,15 @@ function AppInner() {
             <a href="#/users" className={navLinkClass(route.screen === 'users' || route.screen === 'user')}>
               Пользователи
             </a>
+            <a href="#/insights" className={navLinkClass(route.screen === 'insights')}>
+              Аналитика
+            </a>
+            <a href="#/taste" className={navLinkClass(route.screen === 'taste' || route.screen === 'track')}>
+              Веса песен
+            </a>
+            <a href="#/diagnostics" className={navLinkClass(route.screen === 'diagnostics')}>
+              Диагностика
+            </a>
             <a href="#/oidc" className={navLinkClass(route.screen === 'oidc')}>
               OIDC-провайдеры
             </a>
@@ -396,6 +416,14 @@ function AppInner() {
             />
           ) : null}
           {route.screen === 'oidc' ? <OidcPage onUnauthorized={() => setMe(null)} /> : null}
+          {route.screen === 'insights' ? <InsightsOverviewPage /> : null}
+          {route.screen === 'taste' ? <TasteMatrixPage /> : null}
+          {route.screen === 'track' ? (
+            <TrackWeightPage key={`${route.id}:${route.query.get('key') ?? ''}`} userId={route.id} />
+          ) : null}
+          {route.screen === 'mix' ? <MixDetailPage key={route.id} id={route.id} /> : null}
+          {route.screen === 'wave' ? <WaveDetailPage key={route.sid} sid={route.sid} /> : null}
+          {route.screen === 'diagnostics' ? <DiagnosticsPage onUnauthorized={() => setMe(null)} /> : null}
 
           {isSettings ? (
             <div className="space-y-4">

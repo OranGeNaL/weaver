@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fmtDay, fmtNum } from '../../lib/format';
+import { fmtDay, fmtNum } from '../../lib/insightsFormat';
 
 export interface Series {
   id: string;

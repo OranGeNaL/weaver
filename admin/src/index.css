@@ -15,6 +15,11 @@
   --color-info: #5aa9f0;
   --color-hover: #2a2a2a;
   --color-on-accent: #000000;
+  --color-facet-1: #5ab8ff;
+  --color-facet-2: #ffa94d;
+  --color-facet-3: #b98cff;
+  --color-facet-4: #f5d547;
+  --color-facet-5: #ff7eb6;
   --font-sans: 'Inter', 'Roboto', system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
 }
 
@@ -56,5 +61,14 @@
   }
   .badge {
     @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar {
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
   }
 }

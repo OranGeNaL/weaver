@@ -1,30 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, libraryCoverUrl } from '../api/client';
 import type { LibAlbumOut, LibTrackOut, ReleaseType } from '../api/types';
 import { Icon } from '../components/Icon';
-import { AlbumPicker } from '../components/pickers';
-import { Button, Checkbox, Cover, ErrorState, ExplicitBadge, Field, IconButton, Loading, PageHeader, SectionTitle, Sheet, cx } from '../components/ui';
-import { fmtDuration, fmtLength, providerLabel, toIntOrNull, tracksWord, warningText } from '../lib/format';
+import { Button, Cover, ErrorState, ExplicitBadge, Field, IconButton, Loading, PageHeader, SectionTitle, Sheet } from '../components/ui';
+import { fmtDuration, fmtLength, providerLabel, toIntOrNull, warningText } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { LikeButton } from '../components/LikeButton';
 import { TrackMenuButton } from '../components/TrackMenu';
-import { useLibraryAdminEdit } from '../lib/capabilities';
 import { listen, listenAll, type ListenTrack } from '../lib/listen';
-import { useSession } from '../lib/session';
-import { navigate } from '../lib/router';
-import { attempt, confirmDialog, toast } from '../lib/ui';
+import { attempt } from '../lib/ui';
 import { ReleaseTypeSelect } from './Library';
 
 const RELEASE_TYPES: ReleaseType[] = ['album', 'single', 'ep', 'compilation'];
 
 export function LibraryAlbumPage({ id }: { id: string }) {
-  const { me } = useSession();
-  const canAdminEdit = useLibraryAdminEdit(me.is_admin);
   const res = useAsync((s) => api.libAlbum(id, s), [id]);
-  const [coverRev, setCoverRev] = useState(() => Date.now());
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [picker, setPicker] = useState<'move' | 'merge' | null>(null);
-  const [pickBusy, setPickBusy] = useState(false);
+  const [coverRev] = useState(() => Date.now());
   const [editTrack, setEditTrack] = useState<LibTrackOut | null>(null);
 
   if (res.loading)
@@ -45,7 +36,6 @@ export function LibraryAlbumPage({ id }: { id: string }) {
   const album = res.data;
   const tracks = [...(album.tracks ?? [])].sort((a, b) => (a.disc_no ?? 1) - (b.disc_no ?? 1) || (a.track_no ?? 0) - (b.track_no ?? 0));
   const total = tracks.reduce((s, t) => s + (t.duration_s ?? 0), 0);
-  const allSelected = tracks.length > 0 && selected.size === tracks.length;
   // The album's tracks play as `lib:<uid>` in album order: in the app's player, in a browser in the page's own one.
   const playable = tracks.filter((t) => t.uid);
   const asListen = (t: LibTrackOut): ListenTrack => ({
@@ -60,61 +50,8 @@ export function LibraryAlbumPage({ id }: { id: string }) {
     else listenAll(list, { context: 'album' });
   };
 
-  const toggle = (tid: number, on: boolean) =>
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (on) next.add(tid);
-      else next.delete(tid);
-      return next;
-    });
-
-  const onPick = async (target: LibAlbumOut) => {
-    if (!canAdminEdit) return;
-    if (picker === 'move') {
-      const ids = [...selected];
-      setPickBusy(true);
-      const r = await attempt(() => api.moveTracks({ track_ids: ids, album_id: target.id }), `Перенесено в «${target.title}»: ${tracksWord(ids.length)}`);
-      setPickBusy(false);
-      if (r) {
-        setPicker(null);
-        setSelected(new Set());
-        res.reload(true);
-      }
-    } else if (picker === 'merge') {
-      const choice = await confirmDialog({
-        title: 'Объединить альбомы?',
-        body: `Все треки из «${album.title}» перейдут в «${target.title}» (его название, обложка и теги сохранятся). Альбом «${album.title}» исчезнет.`,
-        okLabel: 'Объединить',
-      });
-      if (!choice) return;
-      setPickBusy(true);
-      const r = await attempt(() => api.mergeAlbums({ source_ids: [album.id], target_id: target.id }), 'Альбомы объединены');
-      setPickBusy(false);
-      if (r) {
-        setPicker(null);
-        navigate(`/library/album/${r.id}`, { replace: true });
-      }
-    }
-  };
-
-  const deleteTrack = async (t: LibTrackOut) => {
-    if (!canAdminEdit) return;
-    const ok = await confirmDialog({
-      title: 'Удалить трек?',
-      body: `«${t.title}» — ${t.artist}\nФайл переместится в корзину и будет удалён через 30 дней.`,
-      okLabel: 'Удалить',
-      danger: true,
-    });
-    if (!ok) return;
-    const r = await attempt(() => api.deleteTrack(t.id), 'Трек удалён');
-    if (r) {
-      res.setData((prev) => (prev ? { ...prev, track_count: prev.track_count - 1, tracks: (prev.tracks ?? []).filter((x) => x.id !== t.id) } : prev));
-      toggle(t.id, false);
-    }
-  };
-
   return (
-    <div className={selected.size ? 'pb-20' : ''}>
+    <div className="pb-6">
       <PageHeader
         title={album.title}
         sub={album.album_artist}
@@ -125,7 +62,6 @@ export function LibraryAlbumPage({ id }: { id: string }) {
             <LikeButton targetType="album"
               refId={album.deezer_album_id ? `dz:${album.deezer_album_id}` : album.uid}
               title={album.title} data={{ name: album.title, artist: album.album_artist }} />
-            {canAdminEdit && <IconButton icon="merge" label="Объединить с другим альбомом" onClick={() => setPicker('merge')} />}
           </>
         }
       />
@@ -133,23 +69,10 @@ export function LibraryAlbumPage({ id }: { id: string }) {
       <AlbumForm
         album={album}
         coverSrc={album.has_cover ? libraryCoverUrl(album.uid, 600, coverRev) : null}
-        canEditCover={canAdminEdit}
         onSaved={(a) => res.setData((prev) => ({ ...a, tracks: a.tracks ?? prev?.tracks }))}
-        onCover={(a) => {
-          res.setData((prev) => ({ ...a, tracks: a.tracks ?? prev?.tracks }));
-          setCoverRev(Date.now());
-        }}
       />
 
-      <SectionTitle
-        right={
-          canAdminEdit && tracks.length > 0 && (
-            <Button small variant="ghost" onClick={() => setSelected(allSelected ? new Set() : new Set(tracks.map((t) => t.id)))}>
-              {allSelected ? 'Снять выбор' : 'Выбрать все'}
-            </Button>
-          )
-        }
-      >
+      <SectionTitle>
         Треки <span className="text-base font-normal text-dim">{tracks.length ? `${tracks.length} · ${fmtLength(total)}` : ''}</span>
       </SectionTitle>
 
@@ -162,12 +85,11 @@ export function LibraryAlbumPage({ id }: { id: string }) {
       )}
 
       {tracks.length === 0 ? (
-        <p className="px-4 py-6 text-center text-muted">В альбоме нет треков. Перенесите их сюда из других альбомов или загрузите файлы.</p>
+        <p className="px-4 py-6 text-center text-muted">В альбоме нет треков.</p>
       ) : (
         <ul>
           {tracks.map((t) => (
-            <li key={t.id} className={cx('flex items-center pr-1', selected.has(t.id) && 'bg-accent/5')}>
-              {canAdminEdit && <Checkbox checked={selected.has(t.id)} onChange={(v) => toggle(t.id, v)} label={`Выбрать «${t.title}»`} />}
+            <li key={t.id} className="flex items-center pr-1">
               <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left" onClick={() => setEditTrack(t)} aria-label={`Изменить теги «${t.title}»`}>
                 <span className="w-6 shrink-0 text-center text-sm tabular-nums text-dim">{t.track_no ?? '–'}</span>
                 <span className="min-w-0 flex-1">
@@ -199,32 +121,11 @@ export function LibraryAlbumPage({ id }: { id: string }) {
               {playable.includes(t) && (
                 <IconButton icon="play" label={`Слушать «${t.title}»`} className="!text-accent" size={20} onClick={() => playFrom(t)} />
               )}
-              {canAdminEdit && <IconButton icon="trash" label={`Удалить «${t.title}»`} className="text-dim hover:text-danger" size={20} onClick={() => deleteTrack(t)} />}
               <TrackMenuButton track={{ title: t.title, artist: t.artist, uid: t.uid, ref: `lib:${t.uid}`, album_uid: album.uid }} className="-ml-2 w-8" />
             </li>
           ))}
         </ul>
       )}
-
-      {canAdminEdit && selected.size > 0 && (
-        <div className="fixed inset-x-0 bottom-[calc(var(--tabbar-h)+var(--player-h,0px)+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-2xl items-center gap-2 border-t border-line bg-surface px-4 py-2.5">
-          <IconButton icon="x" label="Снять выбор" onClick={() => setSelected(new Set())} className="-ml-2" />
-          <span className="flex-1 whitespace-nowrap text-sm">Выбрано {selected.size}</span>
-          <Button small variant="primary" icon="move" className="whitespace-nowrap" onClick={() => setPicker('move')}>
-            Перенести в альбом…
-          </Button>
-        </div>
-      )}
-
-      <AlbumPicker
-        open={picker !== null}
-        onClose={() => setPicker(null)}
-        title={picker === 'merge' ? 'Объединить с…' : `Перенести ${tracksWord(selected.size)} в…`}
-        excludeIds={[album.uid]}
-        allowCreate={picker === 'move'}
-        busy={pickBusy}
-        onPick={onPick}
-      />
 
       <TrackEditSheet
         track={editTrack}
@@ -241,15 +142,11 @@ export function LibraryAlbumPage({ id }: { id: string }) {
 function AlbumForm({
   album,
   coverSrc,
-  canEditCover,
   onSaved,
-  onCover,
 }: {
   album: LibAlbumOut;
   coverSrc: string | null;
-  canEditCover: boolean;
   onSaved: (a: LibAlbumOut) => void;
-  onCover: (a: LibAlbumOut) => void;
 }) {
   const [title, setTitle] = useState(album.title);
   const [artist, setArtist] = useState(album.album_artist);
@@ -257,8 +154,6 @@ function AlbumForm({
   const [genre, setGenre] = useState(album.genre ?? '');
   const [type, setType] = useState<ReleaseType>(RELEASE_TYPES.includes(album.release_type as ReleaseType) ? (album.release_type as ReleaseType) : 'album');
   const [busy, setBusy] = useState(false);
-  const [coverBusy, setCoverBusy] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setTitle(album.title);
@@ -284,31 +179,11 @@ function AlbumForm({
     if (r) onSaved(r);
   };
 
-  const pickCover = async (file: File | undefined) => {
-    if (!file || !canEditCover) return;
-    if (!file.type.startsWith('image/')) {
-      toast('Нужна картинка (JPEG или PNG)', 'error');
-      return;
-    }
-    setCoverBusy(true);
-    const r = await attempt(() => api.setAlbumCover(album.id, file), 'Обложка обновлена');
-    setCoverBusy(false);
-    if (r) onCover(r);
-  };
-
   return (
     <div className="px-4">
       <div className="flex gap-4">
-        <div className="relative w-32 shrink-0">
+        <div className="w-32 shrink-0">
           <Cover src={coverSrc} alt="Обложка" className="aspect-square w-full" icon="disc" />
-          {canEditCover && (
-            <>
-              <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => void pickCover(e.target.files?.[0]).finally(() => (e.target.value = ''))} />
-              <Button small className="mt-2 w-full" icon="image" busy={coverBusy} onClick={() => fileRef.current?.click()}>
-                Обложка
-              </Button>
-            </>
-          )}
         </div>
         <div className="min-w-0 flex-1 space-y-3">
           <Field label="Название">

@@ -19,10 +19,10 @@ import {
   rejectLabel,
   seedKindLabel,
   waveOriginLabel,
-} from '../../lib/format';
+} from '../../lib/insightsFormat';
 import { useAsync } from '../../lib/hooks';
 import { periodOf, periodRange } from '../../lib/insights';
-import { navigate, useRoute } from '../../lib/router';
+import { navigate, useRoute } from '../../router';
 import { codeShares } from './Listening';
 import { Block, Columns, Line, PeriodPicker, ScrollTable, Swatch, Tile, Tiles, trackName } from './common';
 
@@ -37,7 +37,7 @@ export function MixesTab({ userId }: { userId: number }) {
     <ul className="space-y-2 px-4">
       {res.data.map((m) => (
         <li key={m.id}>
-          <button type="button" onClick={() => navigate(`/admin/mix/${m.id}`)} className="block w-full rounded-xl bg-surface p-3 text-left hover:bg-fg/5">
+          <button type="button" onClick={() => navigate(`/mix/${m.id}`)} className="block w-full rounded-xl bg-surface p-3 text-left hover:bg-fg/5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="min-w-0 truncate font-semibold">{m.title}</span>
               <span className="shrink-0 text-xs text-muted">{fmtStamp(m.created_at)}</span>
@@ -87,7 +87,7 @@ export function MixDetailPage({ id }: { id: number }) {
   const m = res.data;
   return (
     <div className="pb-6">
-      <PageHeader title={m?.title ?? 'Микс'} back="/admin" sub={m ? `${fmtStamp(m.created_at)} · ${m.mode_title}` : undefined} />
+      <PageHeader title={m?.title ?? 'Микс'} back="/users" sub={m ? `${fmtStamp(m.created_at)} · ${m.mode_title}` : undefined} />
       {res.loading ? <Loading /> : res.error || !m ? <ErrorState text={res.error ?? 'Не найдено'} onRetry={() => res.reload()} /> : <MixBody m={m} />}
     </div>
   );
@@ -314,7 +314,7 @@ function seedText(w: WaveRow): string {
 function WaveLine({ w }: { w: WaveRow }) {
   return (
     <Line
-      onClick={() => navigate(`/admin/wave/${encodeURIComponent(w.session_id)}`)}
+      onClick={() => navigate(`/wave/${encodeURIComponent(w.session_id)}`)}
       title={`${fmtStamp(w.created_at)} · ${w.restart ? 'перезапуск' : waveOriginLabel(w.origin)} · ${seedText(w)}`}
       sub={`${w.started} начато · ${w.heard} прослушано · ранних ${w.early_skips}${w.likes ? ` · ♥${w.likes}` : ''}${w.dislikes ? ` · 👎${w.dislikes}` : ''}${w.client ? ` · ${w.client}` : ''}`}
     />
@@ -326,7 +326,7 @@ export function WaveDetailPage({ sid }: { sid: string }) {
   const w = res.data;
   return (
     <div className="pb-6">
-      <PageHeader title="Сессия волны" back="/admin" sub={w ? `${fmtStamp(w.created_at)} · ${seedText(w)}` : undefined} />
+      <PageHeader title="Сессия волны" back="/users" sub={w ? `${fmtStamp(w.created_at)} · ${seedText(w)}` : undefined} />
       {res.loading ? <Loading /> : res.error || !w ? <ErrorState text={res.error ?? 'Не найдено'} onRetry={() => res.reload()} /> : <WaveBody w={w} />}
     </div>
   );

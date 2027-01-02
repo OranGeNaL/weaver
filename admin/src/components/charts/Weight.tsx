@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { fmtDec } from '../../lib/format';
+import { fmtDec } from '../../lib/insightsFormat';
 
 /** The color of a weight: positive — accent, negative — danger, saturation by |s| / max. The number is always text. */
 function tint(s: number, max: number): string {

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Segmented, cx } from '../../components/ui';
 import { PERIODS, periodOf, setQuery, type PeriodKey } from '../../lib/insights';
-import { useRoute } from '../../lib/router';
+import { useRoute } from '../../router';
 
 /** A number with its caption. */
 export function Tile({ value, label, hint }: { value: ReactNode; label: string; hint?: string }) {

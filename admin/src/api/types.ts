@@ -410,3 +410,28 @@ export interface AdminOidcProviderHistoryOut {
   actor: AdminSettingsActorOut;
   comment: string | null;
 }
+
+
+// --- diagnostics ------------------------------------------------------------------------------
+
+export interface SoulseekStatusOut {
+  state: 'disabled' | 'unreachable' | 'auth_error' | 'connecting' | 'disconnected' | 'ready';
+  search_matches: number | null;
+  search_error: boolean;
+}
+
+export interface HealthzOut {
+  ok: boolean;
+  version?: string;
+  capabilities?: string[];
+  storage?: Record<string, unknown>;
+  providers?: Record<string, unknown>;
+  today?: string | null;
+}
+
+export interface SystemHealthOut extends HealthzOut {
+  storage: Record<string, unknown>;
+  providers: Record<string, unknown>;
+  catalog?: Record<string, unknown>;
+  web_build?: string | null;
+}

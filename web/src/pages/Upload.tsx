@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, errorMessage, libraryCoverUrl, uploadCoverUrl } from '../api/client';
-import type { LibAlbumOut, ReleaseType, UploadOut, UploadTrackIn } from '../api/types';
+import { api, errorMessage, uploadCoverUrl } from '../api/client';
+import type { ReleaseType, UploadOut, UploadTrackIn } from '../api/types';
 import { Icon } from '../components/Icon';
-import { AlbumPicker, PlaylistPicker, type PlaylistPick } from '../components/pickers';
-import { Button, Checkbox, Cover, ErrorState, Field, IconButton, Loading, Notice, PageHeader, ProgressBar, Radio, SectionTitle, cx } from '../components/ui';
-import { useLibraryAdminEdit } from '../lib/capabilities';
+import { PlaylistPicker, type PlaylistPick } from '../components/pickers';
+import { Button, Checkbox, ErrorState, Field, IconButton, Loading, Notice, PageHeader, ProgressBar, SectionTitle, cx } from '../components/ui';
 import { fmtDuration, fmtSize, stripExt, toIntOrNull, tracksWord } from '../lib/format';
 import { useAsync } from '../lib/hooks';
 import { navigate } from '../lib/router';
-import { useSession } from '../lib/session';
 import { attempt, confirmDialog, toast } from '../lib/ui';
 import { ReleaseTypeSelect } from './Library';
 
@@ -54,8 +52,6 @@ function rowFromUpload(u: UploadOut): RowState {
 }
 
 export function UploadPage() {
-  const { me } = useSession();
-  const canAdminEdit = useLibraryAdminEdit(me.is_admin);
   const pendingRes = useAsync((s) => api.uploads('uploaded', s), []);
   const [uploads, setUploads] = useState<UploadOut[]>([]);
   const [rows, setRows] = useState<Record<number, RowState>>({});
@@ -63,15 +59,12 @@ export function UploadPage() {
   const fileRef = useRef<HTMLInputElement>(null);
   const coverRef = useRef<HTMLInputElement>(null);
 
-  const [mode, setMode] = useState<'new' | 'existing'>('new');
   const [albumTitle, setAlbumTitle] = useState('');
   const [albumArtist, setAlbumArtist] = useState('');
   const [year, setYear] = useState('');
   const [genre, setGenre] = useState('');
   const [type, setType] = useState<ReleaseType>('album');
   const [prefilled, setPrefilled] = useState(false);
-  const [existing, setExisting] = useState<LibAlbumOut | null>(null);
-  const [albumPicker, setAlbumPicker] = useState(false);
   const [cover, setCover] = useState<CoverChoice>({ kind: 'none' });
   const [coverTouched, setCoverTouched] = useState(false);
   const [playlist, setPlaylist] = useState<{ id: string; name: string } | null>(null);
@@ -159,8 +152,7 @@ export function UploadPage() {
 
   const included = uploads.filter((u) => rows[u.id]?.include);
   const invalid = included.filter((u) => !rows[u.id].title.trim() || !rows[u.id].artist.trim());
-  const canUseExisting = canAdminEdit && mode === 'existing';
-  const albumOk = canUseExisting ? !!existing : mode === 'existing' ? false : !!albumTitle.trim() && !!albumArtist.trim();
+  const albumOk = !!albumTitle.trim() && !!albumArtist.trim();
   const uploadingNow = transfers.some((t) => !t.error);
   const canCommit = included.length > 0 && invalid.length === 0 && albumOk && !uploadingNow;
 
@@ -180,10 +172,6 @@ export function UploadPage() {
   };
 
   const commit = async () => {
-    if (mode === 'existing' && !canAdminEdit) {
-      toast('Добавление в существующий альбом доступно только администратору', 'error');
-      return;
-    }
     const tracks: UploadTrackIn[] = included.map((u) => {
       const r = rows[u.id];
       return {
@@ -192,17 +180,14 @@ export function UploadPage() {
         artist: r.artist.trim(),
         track_no: toIntOrNull(r.trackNo),
         disc_no: toIntOrNull(r.discNo),
-        genre: mode === 'new' ? genre.trim() || null : null,
+        genre: genre.trim() || null,
       };
     });
     setCommitting(true);
     const res = await attempt(() =>
       api.commitUploads(
         {
-          album:
-            canUseExisting
-              ? { mode: 'existing', album_id: existing!.id }
-              : { mode: 'new', title: albumTitle.trim(), album_artist: albumArtist.trim(), year: toIntOrNull(year), genre: genre.trim() || null, release_type: type },
+          album: { mode: 'new', title: albumTitle.trim(), album_artist: albumArtist.trim(), year: toIntOrNull(year), genre: genre.trim() || null, release_type: type },
           tracks,
           cover_from_upload_id: cover.kind === 'upload' ? cover.id : null,
           playlist_id: playlist?.id ?? null,
@@ -313,65 +298,30 @@ export function UploadPage() {
 
           <SectionTitle>Альбом</SectionTitle>
           <div className="space-y-2 px-4">
-            <button type="button" className="flex min-h-11 w-full items-center gap-3 text-left" onClick={() => setMode('new')} aria-pressed={mode === 'new'}>
-              <Radio checked={mode === 'new'} />
-              Новый альбом
-            </button>
-            {mode === 'new' && (
-              <div className="card space-y-3 p-3">
-                <Field label="Название альбома">
-                  <input className="input" value={albumTitle} onChange={(e) => setAlbumTitle(e.target.value)} />
+            <div className="card space-y-3 p-3">
+              <Field label="Название альбома">
+                <input className="input" value={albumTitle} onChange={(e) => setAlbumTitle(e.target.value)} />
+              </Field>
+              <Field label="Исполнитель альбома">
+                <input className="input" value={albumArtist} onChange={(e) => setAlbumArtist(e.target.value)} />
+              </Field>
+              <div className="grid grid-cols-3 gap-2">
+                <Field label="Год">
+                  <input className="input" inputMode="numeric" value={year} onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))} />
                 </Field>
-                <Field label="Исполнитель альбома">
-                  <input className="input" value={albumArtist} onChange={(e) => setAlbumArtist(e.target.value)} />
+                <Field label="Жанр">
+                  <input className="input" value={genre} onChange={(e) => setGenre(e.target.value)} />
                 </Field>
-                <div className="grid grid-cols-3 gap-2">
-                  <Field label="Год">
-                    <input className="input" inputMode="numeric" value={year} onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))} />
-                  </Field>
-                  <Field label="Жанр">
-                    <input className="input" value={genre} onChange={(e) => setGenre(e.target.value)} />
-                  </Field>
-                  <Field label="Тип">
-                    <ReleaseTypeSelect value={type} onChange={setType} />
-                  </Field>
-                </div>
+                <Field label="Тип">
+                  <ReleaseTypeSelect value={type} onChange={setType} />
+                </Field>
               </div>
-            )}
-            {canAdminEdit ? (
-              <>
-                <button type="button" className="flex min-h-11 w-full items-center gap-3 text-left" onClick={() => setMode('existing')} aria-pressed={mode === 'existing'}>
-                  <Radio checked={mode === 'existing'} />В существующий альбом
-                </button>
-                {mode === 'existing' && (
-                  <div className="card flex items-center gap-3 p-3">
-                    {existing ? (
-                      <>
-                        <Cover src={existing.has_cover ? libraryCoverUrl(existing.id, 100) : null} size={48} icon="disc" />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate">{existing.title}</div>
-                          <div className="truncate text-xs text-muted">{[existing.album_artist, existing.year, tracksWord(existing.track_count)].filter(Boolean).join(' · ')}</div>
-                        </div>
-                        <Button small onClick={() => setAlbumPicker(true)}>
-                          Изменить
-                        </Button>
-                      </>
-                    ) : (
-                      <Button small icon="search" onClick={() => setAlbumPicker(true)}>
-                        Выбрать альбом
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-muted">Добавление в существующий альбом доступно только администратору.</p>
-            )}
+            </div>
           </div>
 
           <SectionTitle>Обложка</SectionTitle>
           <div className="no-scrollbar flex gap-3 overflow-x-auto px-4 pb-1">
-            <CoverOption selected={cover.kind === 'none'} label={mode === 'existing' ? 'Как у альбома' : 'Без обложки'} onClick={() => { setCoverTouched(true); setCover({ kind: 'none' }); }}>
+            <CoverOption selected={cover.kind === 'none'} label="Без обложки" onClick={() => { setCoverTouched(true); setCover({ kind: 'none' }); }}>
               <Icon name="x" className="text-dim" />
             </CoverOption>
             {coversAvailable.map((u) => (
@@ -431,16 +381,6 @@ export function UploadPage() {
         </div>
       )}
 
-      <AlbumPicker
-        open={albumPicker}
-        onClose={() => setAlbumPicker(false)}
-        title="Выберите альбом"
-        allowCreate={false}
-        onPick={(a) => {
-          setExisting(a);
-          setAlbumPicker(false);
-        }}
-      />
       <PlaylistPicker open={plPicker} onClose={() => setPlPicker(false)} onPick={pickPlaylist} busy={plBusy} title="Добавить в плейлист" />
     </div>
   );

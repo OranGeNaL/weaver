@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { WEEKDAYS_SHORT, fmtNum } from '../../lib/format';
+import { WEEKDAYS_SHORT, fmtNum } from '../../lib/insightsFormat';
 
 const CELL = 14;
 const LEFT = 22;
