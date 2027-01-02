@@ -315,6 +315,27 @@ oidc:
 Discovery берётся из `<issuer>/.well-known/openid-configuration` (переопределяется `discovery_url`).
 Hub не является OIDC Provider: `/authorize`, `/token` и JWKS для сторонних приложений он не отдаёт.
 
+### Вход через Authentik (пресет в `/admin/`)
+
+В панели `/admin/#/oidc` есть готовый пресет «Authentik»: нажмите «Пресет Authentik» (или «Применить пресет
+Authentik» в форме создания/редактирования), укажите адрес Authentik (например, `https://auth.example.com`) и
+Application slug из Authentik (например, `weaver`). Пресет сам подставит и оставит редактируемыми:
+
+- `issuer`: `https://auth.example.com/application/o/weaver/`
+- `discovery_url`: `https://auth.example.com/application/o/weaver/.well-known/openid-configuration`
+- scopes: `openid email profile`, title: `Authentik`; имя нового провайдера по умолчанию `authentik` (можно изменить)
+
+В Authentik создайте Application (Applications → Create Application) с Provider type **OAuth2/OpenID Provider** и
+Client type **Confidential**. В поле Redirect URI вставьте значение из блока «Redirect URI для Authentik» в форме:
+`https://<адрес Hub>/api/auth/oidc/<имя-провайдера>/callback` (если в настройках Hub задан `public_hub_url`, берётся он,
+иначе адрес страницы в браузере; для локальной проверки — `http://localhost:8080/api/auth/oidc/authentik/callback`).
+Укажите scopes `openid email profile`, выберите Signing Key, затем скопируйте Client ID и Client Secret из Authentik
+в поля формы «Client ID» и «Client secret» (Client secret остаётся write-only и хранится только зашифрованным).
+Пресет не отправляет запросы и не сохраняет провайдера — нажмите «Сохранить», и существующий
+`PUT /api/admin/oidc/providers/authentik` применит настройки без перезапуска Hub. При редактировании существующего
+провайдера пресет не меняет имя, Client ID и секрет; если меняются `issuer`/`discovery_url`, введите новый секрет
+из Authentik или явно очистите сохранённый.
+
 ## Перенос музыки из Яндекс Музыки и Spotify
 
 В приложении — вкладка «Файлы» (библиотека): значок ⇄ в шапке или карточка «Перенести музыку из Яндекс Музыки»;

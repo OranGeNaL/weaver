@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ApiError, api, errorMessage } from '../api/client';
 import type {
   AdminOidcProviderHistoryOut,
@@ -8,9 +8,11 @@ import type {
 } from '../api/types';
 import { Banner, SourceBadge, Spinner } from '../components/ui';
 import { fmtWhen, formatDate, formatValue, oidcActionLabel, secretActionLabel } from '../format';
+import { AUTHENTIK_PRESET, buildAuthentikPreset } from '../lib/oidcPresets';
 
 interface Props {
   onUnauthorized: () => void;
+  publicHubUrl?: string;
 }
 
 interface FormState {
@@ -25,6 +27,11 @@ interface FormState {
   client_secret: string;
   clear_secret: boolean;
   comment: string;
+  preset: 'authentik' | null;
+  presetBaseUrl: string;
+  presetSlug: string;
+  presetIssuerManual: boolean;
+  presetDiscoveryManual: boolean;
 }
 
 const EMPTY_FORM: FormState = {
@@ -39,6 +46,11 @@ const EMPTY_FORM: FormState = {
   client_secret: '',
   clear_secret: false,
   comment: '',
+  preset: null,
+  presetBaseUrl: '',
+  presetSlug: '',
+  presetIssuerManual: false,
+  presetDiscoveryManual: false,
 };
 
 function formFrom(provider: AdminOidcProviderOut): FormState {
@@ -54,10 +66,15 @@ function formFrom(provider: AdminOidcProviderOut): FormState {
     client_secret: '',
     clear_secret: false,
     comment: '',
+    preset: null,
+    presetBaseUrl: '',
+    presetSlug: '',
+    presetIssuerManual: false,
+    presetDiscoveryManual: false,
   };
 }
 
-export function OidcPage({ onUnauthorized }: Props) {
+export function OidcPage({ onUnauthorized, publicHubUrl = '' }: Props) {
   const [data, setData] = useState<OidcProvidersOut>();
   const [history, setHistory] = useState<AdminOidcProviderHistoryOut[]>([]);
   const [historyMore, setHistoryMore] = useState(false);
@@ -67,6 +84,9 @@ export function OidcPage({ onUnauthorized }: Props) {
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<FormState>();
+  const [presetError, setPresetError] = useState<string>();
+  const [presetNotice, setPresetNotice] = useState<string>();
+  const [copied, setCopied] = useState<'idle' | 'success' | 'error'>('idle');
 
   const handleError = useCallback(
     (err: unknown): boolean => {
@@ -98,6 +118,52 @@ export function OidcPage({ onUnauthorized }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const presetResult = useMemo(() => {
+    if (!form || form.preset !== 'authentik') return null;
+    return buildAuthentikPreset({
+      baseUrl: form.presetBaseUrl,
+      slug: form.presetSlug,
+      providerName: form.name.trim() || AUTHENTIK_PRESET.defaultName,
+      publicHubUrl,
+      origin,
+    });
+  }, [form, publicHubUrl, origin]);
+
+  const closeForm = () => {
+    setForm(undefined);
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setCopied('idle');
+  };
+
+  const openNewForm = () => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setCopied('idle');
+    setForm({ ...EMPTY_FORM });
+  };
+
+  const openAuthentikPreset = () => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setCopied('idle');
+    setForm({
+      ...EMPTY_FORM,
+      name: AUTHENTIK_PRESET.defaultName,
+      title: AUTHENTIK_PRESET.title,
+      scopes: AUTHENTIK_PRESET.scopes.join(' '),
+      preset: 'authentik',
+    });
+  };
+
+  const openEditForm = (provider: AdminOidcProviderOut) => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setCopied('idle');
+    setForm(formFrom(provider));
+  };
 
   const reloadAfterConflict = useCallback(async () => {
     try {
@@ -156,6 +222,9 @@ export function OidcPage({ onUnauthorized }: Props) {
       const updated = await api.putOidcProvider(form.name.trim(), body);
       setData(updated);
       setForm(undefined);
+      setPresetError(undefined);
+      setPresetNotice(undefined);
+      setCopied('idle');
       setNotice(
         form.editing ? `Провайдер «${form.name}» сохранён` : `Провайдер «${form.name}» создан`,
       );
@@ -223,7 +292,7 @@ export function OidcPage({ onUnauthorized }: Props) {
     try {
       const updated = await api.deleteOidcProvider(provider.name, { revision: data.revision, comment: null });
       setData(updated);
-      if (form?.editing === provider.name) setForm(undefined);
+      if (form?.editing === provider.name) closeForm();
       setNotice(`Override провайдера «${provider.name}» удалён`);
       const nextHistory = await api.getOidcHistory(50);
       setHistory(nextHistory);
@@ -242,7 +311,146 @@ export function OidcPage({ onUnauthorized }: Props) {
   };
 
   const updateField = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setForm((current) => (current ? { ...current, [key]: value } : current));
+    setForm((current) => {
+      if (!current) return current;
+      const next = { ...current, [key]: value };
+      if (current.preset === 'authentik') {
+        if (key === 'issuer') next.presetIssuerManual = true;
+        if (key === 'discovery_url') next.presetDiscoveryManual = true;
+      }
+      return next;
+    });
+  };
+
+  const updatePresetBaseUrl = (value: string) => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setForm((current) => {
+      if (!current) return current;
+      const next = { ...current, presetBaseUrl: value };
+      if (current.preset !== 'authentik') return next;
+      const result = buildAuthentikPreset({
+        baseUrl: value,
+        slug: current.presetSlug,
+        providerName: current.name.trim() || AUTHENTIK_PRESET.defaultName,
+        publicHubUrl,
+        origin,
+      });
+      if (result.issuer && !current.presetIssuerManual) next.issuer = result.issuer;
+      if (result.discovery_url && !current.presetDiscoveryManual) next.discovery_url = result.discovery_url;
+      return next;
+    });
+  };
+
+  const updatePresetSlug = (value: string) => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setForm((current) => {
+      if (!current) return current;
+      const next = { ...current, presetSlug: value };
+      if (current.preset !== 'authentik') return next;
+      const result = buildAuthentikPreset({
+        baseUrl: current.presetBaseUrl,
+        slug: value,
+        providerName: current.name.trim() || AUTHENTIK_PRESET.defaultName,
+        publicHubUrl,
+        origin,
+      });
+      if (result.issuer && !current.presetIssuerManual) next.issuer = result.issuer;
+      if (result.discovery_url && !current.presetDiscoveryManual) next.discovery_url = result.discovery_url;
+      return next;
+    });
+  };
+
+  const activateAuthentikPreset = () => {
+    setPresetError(undefined);
+    setPresetNotice(undefined);
+    setForm((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        preset: 'authentik',
+        name: current.editing || current.name.trim() ? current.name : AUTHENTIK_PRESET.defaultName,
+        title: AUTHENTIK_PRESET.title,
+        scopes: AUTHENTIK_PRESET.scopes.join(' '),
+        presetIssuerManual: false,
+        presetDiscoveryManual: false,
+      };
+    });
+  };
+
+  const applyAuthentikPreset = () => {
+    if (!form) return;
+    const result = buildAuthentikPreset({
+      baseUrl: form.presetBaseUrl,
+      slug: form.presetSlug,
+      providerName: form.name.trim() || AUTHENTIK_PRESET.defaultName,
+      publicHubUrl,
+      origin,
+    });
+    if (result.errors.length > 0) {
+      setPresetError(result.errors.join(' '));
+      setPresetNotice(undefined);
+      return;
+    }
+    if (!result.base_url || !result.slug) {
+      setPresetError('Укажите адрес Authentik и slug приложения Authentik.');
+      setPresetNotice(undefined);
+      return;
+    }
+    setPresetError(undefined);
+    setPresetNotice('Поля заполнены по пресету Authentik.');
+    setForm((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        preset: 'authentik',
+        name: current.editing || current.name.trim() ? current.name : AUTHENTIK_PRESET.defaultName,
+        title: result.title,
+        scopes: result.scopes.join(' '),
+        issuer: result.issuer,
+        discovery_url: result.discovery_url,
+        presetIssuerManual: false,
+        presetDiscoveryManual: false,
+      };
+    });
+  };
+
+  const copyRedirectUri = async (text: string) => {
+    if (!text) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(area);
+        if (!ok) throw new Error('copy failed');
+      }
+      setCopied('success');
+    } catch {
+      try {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(area);
+        setCopied(ok ? 'success' : 'error');
+      } catch {
+        setCopied('error');
+      }
+    }
+    window.setTimeout(() => setCopied('idle'), 2500);
   };
 
   return (
@@ -261,8 +469,16 @@ export function OidcPage({ onUnauthorized }: Props) {
           </button>
           <button
             type="button"
+            className="btn-secondary"
+            onClick={openAuthentikPreset}
+            disabled={!data || busy}
+          >
+            Пресет Authentik
+          </button>
+          <button
+            type="button"
             className="btn-primary"
-            onClick={() => setForm({ ...EMPTY_FORM })}
+            onClick={openNewForm}
             disabled={!data || busy}
           >
             Добавить провайдера
@@ -291,10 +507,158 @@ export function OidcPage({ onUnauthorized }: Props) {
         <form className="space-y-3 rounded-xl border border-line bg-surface p-4" onSubmit={submit}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-lg font-bold">{form.editing ? `Изменить «${form.editing}»` : 'Новый OIDC-провайдер'}</h3>
-            <button type="button" className="btn-secondary" onClick={() => setForm(undefined)} disabled={busy}>
+            <button type="button" className="btn-secondary" onClick={closeForm} disabled={busy}>
               Отмена
             </button>
           </div>
+          {form.preset === 'authentik' && presetResult ? (
+            <section
+              className="space-y-3 rounded-xl border border-accent/30 bg-accent/5 p-3"
+              aria-label="Пресет Authentik"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold">Пресет Authentik</h4>
+                  <p className="text-xs text-muted">
+                    Заполняет issuer, discovery URL, scopes и title по адресу Authentik и Application slug. Client ID и
+                    Client Secret пресет не подставляет — их нужно скопировать из Authentik.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setPresetError(undefined);
+                    setPresetNotice(undefined);
+                    updateField('preset', null);
+                  }}
+                  disabled={busy}
+                >
+                  Скрыть пресет
+                </button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs text-muted">Адрес Authentik (Base URL)</span>
+                  <input
+                    className="input font-mono"
+                    value={form.presetBaseUrl}
+                    onChange={(event) => updatePresetBaseUrl(event.target.value)}
+                    disabled={busy}
+                    placeholder={AUTHENTIK_PRESET.baseUrlPlaceholder}
+                    inputMode="url"
+                    aria-label="Адрес Authentik"
+                  />
+                  <span className="mt-1 block text-xs text-dim">Например, https://authentik.example.com</span>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs text-muted">Slug приложения Authentik</span>
+                  <input
+                    className="input font-mono"
+                    value={form.presetSlug}
+                    onChange={(event) => updatePresetSlug(event.target.value)}
+                    disabled={busy}
+                    placeholder={AUTHENTIK_PRESET.slugPlaceholder}
+                    aria-label="Slug приложения Authentik"
+                  />
+                  <span className="mt-1 block text-xs text-dim">Application slug из Authentik</span>
+                </label>
+              </div>
+              {!form.presetBaseUrl.trim() || !form.presetSlug.trim() ? (
+                <p className="text-xs text-dim">
+                  Укажите адрес Authentik и Application slug — issuer и discovery URL заполнятся автоматически.
+                </p>
+              ) : null}
+              {presetResult.errors.length > 0 ? (
+                <p role="alert" className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+                  {presetResult.errors.join(' ')}
+                </p>
+              ) : null}
+              {presetError ? (
+                <p role="alert" className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+                  {presetError}
+                </p>
+              ) : null}
+              {presetNotice ? (
+                <p role="status" className="rounded-lg border border-accent/40 bg-accent/10 px-3 py-2 text-sm text-accent">
+                  {presetNotice}
+                </p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn-secondary" onClick={applyAuthentikPreset} disabled={busy}>
+                  Заполнить по пресету
+                </button>
+                <span className="text-xs text-dim">
+                  Поля ниже остаются редактируемыми; ручные правки issuer/discovery не перезаписываются автоматически.
+                  {form.presetIssuerManual ? ' Issuer изменён вручную.' : ''}
+                  {form.presetDiscoveryManual ? ' Discovery URL изменён вручную.' : ''}
+                </span>
+              </div>
+              <div className="rounded-lg border border-line bg-surface p-3">
+                <div className="text-xs text-muted">Redirect URI для Authentik</div>
+                <div className="mt-1 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <code className="min-w-0 break-all rounded bg-bg px-2 py-1 font-mono text-xs text-fg">
+                    {presetResult.redirect_uri || 'Укажите имя провайдера'}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn-secondary shrink-0"
+                    onClick={() => void copyRedirectUri(presetResult.redirect_uri)}
+                    disabled={!presetResult.redirect_uri || busy}
+                  >
+                    Копировать
+                  </button>
+                </div>
+                {copied === 'success' ? (
+                  <p role="status" className="mt-1 text-xs text-accent">
+                    Redirect URI скопирован в буфер обмена.
+                  </p>
+                ) : null}
+                {copied === 'error' ? (
+                  <p role="alert" className="mt-1 text-xs text-danger">
+                    Не удалось скопировать автоматически — выделите и скопируйте Redirect URI вручную.
+                  </p>
+                ) : null}
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-semibold text-muted">Краткая инструкция Authentik</div>
+                <ol className="list-decimal space-y-1 pl-5 text-xs text-muted">
+                  <li>Authentik → Applications → Create Application; задайте имя и slug приложения.</li>
+                  <li>
+                    Provider type: <span className="font-mono text-fg">OAuth2/OpenID Provider</span>; Client type:{' '}
+                    <span className="font-mono text-fg">Confidential</span>.
+                  </li>
+                  <li>
+                    Redirect URI: вставьте{' '}
+                    <code className="break-all font-mono text-fg">{presetResult.redirect_uri || '…'}</code>.
+                  </li>
+                  <li>
+                    Scopes: <code className="font-mono text-fg">openid email profile</code>.
+                  </li>
+                  <li>
+                    После создания Provider скопируйте Client ID и Client Secret в поля «Client ID» и «Client secret»
+                    ниже.
+                  </li>
+                  <li>Signing Key: выберите ключ подписи провайдера (например, из Certificates → Signing Keys).</li>
+                </ol>
+              </div>
+              {form.editing ? (
+                <p className="text-xs text-dim">
+                  При изменении issuer или discovery URL сохранённый секрет не переносится: введите новый Client secret
+                  из Authentik или явно отметьте «Очистить сохранённый секрет».
+                </p>
+              ) : null}
+            </section>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-bg/50 px-3 py-2">
+              <span className="text-sm text-muted">
+                Готовый пресет Authentik заполнит issuer, discovery URL и scopes по Base URL и Application slug.
+              </span>
+              <button type="button" className="btn-secondary" onClick={activateAuthentikPreset} disabled={busy}>
+                Применить пресет Authentik
+              </button>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1 block text-xs text-muted">Имя (slug)</span>
@@ -410,7 +774,7 @@ export function OidcPage({ onUnauthorized }: Props) {
             <button type="submit" className="btn-primary" disabled={busy}>
               {busy ? 'Сохранение…' : 'Сохранить'}
             </button>
-            <button type="button" className="btn-secondary" onClick={() => setForm(undefined)} disabled={busy}>
+            <button type="button" className="btn-secondary" onClick={closeForm} disabled={busy}>
               Отмена
             </button>
           </div>
@@ -470,7 +834,7 @@ export function OidcPage({ onUnauthorized }: Props) {
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setForm(formFrom(provider))}
+                  onClick={() => openEditForm(provider)}
                   disabled={busy}
                 >
                   Изменить

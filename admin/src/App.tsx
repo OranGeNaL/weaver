@@ -419,7 +419,9 @@ function AppInner() {
               onUnauthorized={() => setMe(null)}
             />
           ) : null}
-          {route.screen === 'oidc' ? <OidcPage onUnauthorized={() => setMe(null)} /> : null}
+          {route.screen === 'oidc' ? (
+            <OidcPage onUnauthorized={() => setMe(null)} publicHubUrl={me.public_hub_url ?? ''} />
+          ) : null}
           {route.screen === 'insights' ? <InsightsOverviewPage /> : null}
           {route.screen === 'taste' ? <TasteMatrixPage /> : null}
           {route.screen === 'track' ? (
