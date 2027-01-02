@@ -67,8 +67,18 @@
 5. ♥-инвариант уже обрабатывается `favorites.download_failed` при переходе в `failed`/`needs_review`/
    `cancelled` (в job и `cancel`), поэтому удаление не создаёт новых откатов ♥.
 
-Для bulk clear `scope="failed"` выбираются id всех своих `failed`/`needs_review` и к ним применяется тот же
-helper удаления (Job, PendingPlaylistAdd, DownloadItem).
+Атомарность и гонки: `_own_item(..., for_update=True)` блокирует строку `DownloadItem` через
+`SELECT … FOR UPDATE` в `delete_item`, `retry` и `cancel`; проверки владельца/статуса выполняются после
+блокировки, поэтому `DELETE`, `retry` и `cancel` сериализуются на одной строке. Параллельный `retry`, успевший
+перевести `failed` в `queued` и закоммитить, заставляет `DELETE` вернуть `409` «Нельзя удалить активную
+загрузку»; если `DELETE` заблокировал/удалил строку первым, `retry` получает `404`, а не `StaleDataError`/`500`.
+`_delete_items` сначала удаляет `DownloadItem` (`WHERE id IN (...) AND user_id = ... RETURNING id`), затем по
+фактически удалённым id удаляет `Job` и `PendingPlaylistAdd`, возвращая список удалённых id.
+
+Для bulk clear `scope="failed"` выбираются id всех своих `failed`/`needs_review` с `FOR UPDATE` на строках
+(Postgres перепроверяет status-predicate после ожидания блокировки), к ним применяется тот же helper удаления,
+и считается только фактически удалённое. `scope="finished"` сохраняет прежний прямой `DELETE` с условиями
+`done`/`cancelled` и исключением якорей `PendingPlaylistAdd`.
 
 ### 3. Схема БД и миграция
 

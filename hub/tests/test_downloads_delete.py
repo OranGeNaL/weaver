@@ -81,11 +81,11 @@ async def item_status(item_id: int) -> str | None:
 
 
 async def jobs_count(item_id: int, kind: str | None = None) -> int:
-    async with db.session_scope() as s:
+    async with db.session_scope() as session:
         stmt = select(func.count(Job.id)).where(Job.payload_json["item_id"].astext == str(item_id))
         if kind is not None:
             stmt = stmt.where(Job.kind == kind)
-        return (await s.execute(stmt)).scalar_one()
+        return (await session.execute(stmt)).scalar_one()
 
 
 async def pending_count(item_id: int) -> int:
@@ -275,3 +275,112 @@ async def test_delete_keeps_import_and_mix_readable_with_null_links(env):
     r = await c.get(f"/api/mixes/{mix_id}")
     assert r.status_code == 200, r.text
     assert r.json()["total"] == 1
+
+
+async def test_clear_invalid_scope_rejected_422(env):
+    c: httpx.AsyncClient = env["c"]
+    item_id = await seed_item(env["user_id"], "failed")
+    r = await c.post("/api/downloads/clear", json={"scope": "everything"})
+    assert r.status_code == 422
+    assert await item_status(item_id) == "failed"
+
+
+@pytest.mark.parametrize(
+    "body_kwargs", [{"json": {}}, {"content": b"", "headers": {"Content-Type": "application/json"}}]
+)
+async def test_clear_empty_body_is_backwards_compatible(env, body_kwargs: dict):
+    c: httpx.AsyncClient = env["c"]
+    uid = env["user_id"]
+    done = await seed_item(uid, "done")
+    cancelled = await seed_item(uid, "cancelled")
+    failed = await seed_item(uid, "failed")
+
+    r = await c.post("/api/downloads/clear", **body_kwargs)
+    assert r.status_code == 200 and r.json() == {"removed": 2}, r.text
+    assert await item_status(done) is None
+    assert await item_status(cancelled) is None
+    assert await item_status(failed) == "failed"
+
+
+async def test_retry_then_delete_sees_active_item_409(env):
+    c: httpx.AsyncClient = env["c"]
+    item_id = await seed_item(env["user_id"], "failed")
+
+    r = await c.post(f"/api/downloads/items/{item_id}/retry", json={})
+    assert r.status_code == 200 and r.json()["status"] == "queued", r.text
+
+    r = await c.delete(f"/api/downloads/items/{item_id}")
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Нельзя удалить активную загрузку"
+    assert await item_status(item_id) == "queued"
+    assert await jobs_count(item_id, "download_item") >= 1
+
+
+async def test_delete_then_retry_is_404_not_500(env):
+    c: httpx.AsyncClient = env["c"]
+    item_id = await seed_item(env["user_id"], "failed")
+
+    r = await c.delete(f"/api/downloads/items/{item_id}")
+    assert r.status_code == 200 and r.json() == {"ok": True}, r.text
+    r = await c.post(f"/api/downloads/items/{item_id}/retry", json={})
+    assert r.status_code == 404
+    assert r.json()["detail"] == "Загрузка не найдена"
+    assert await item_status(item_id) is None
+    assert await jobs_count(item_id, "download_item") == 0
+
+
+async def test_delete_waits_for_status_change_and_returns_409(env):
+    """A concurrent retry commits `queued` while DELETE is waiting for the row lock."""
+    import asyncio
+
+    c: httpx.AsyncClient = env["c"]
+    item_id = await seed_item(env["user_id"], "failed")
+    async with db.session_scope() as s:
+        item = (await s.execute(select(DownloadItem).where(DownloadItem.id == item_id).with_for_update())).scalar_one()
+        task = asyncio.create_task(c.delete(f"/api/downloads/items/{item_id}"))
+        await asyncio.sleep(0.15)
+        item.status = "queued"
+    r = await task
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Нельзя удалить активную загрузку"
+    assert await item_status(item_id) == "queued"
+    assert await jobs_count(item_id, "download_item") >= 1
+
+
+async def test_retry_waits_for_delete_and_returns_404(env):
+    """DELETE commits while retry is waiting for the row lock; retry must not update a missing row."""
+    import asyncio
+
+    c: httpx.AsyncClient = env["c"]
+    item_id = await seed_item(env["user_id"], "failed")
+    async with db.session_scope() as s:
+        item = (await s.execute(select(DownloadItem).where(DownloadItem.id == item_id).with_for_update())).scalar_one()
+        task = asyncio.create_task(c.post(f"/api/downloads/items/{item_id}/retry", json={}))
+        await asyncio.sleep(0.15)
+        await s.delete(item)
+    r = await task
+    assert r.status_code == 404, r.text
+    assert r.json()["detail"] == "Загрузка не найдена"
+    assert await item_status(item_id) is None
+
+
+async def test_clear_failed_waits_and_skips_item_that_became_active(env):
+    import asyncio
+
+    c: httpx.AsyncClient = env["c"]
+    uid = env["user_id"]
+    race_id = await seed_item(uid, "failed", with_pending=True)
+    other_failed = await seed_item(uid, "failed")
+    active = await seed_item(uid, "queued")
+    async with db.session_scope() as s:
+        item = (await s.execute(select(DownloadItem).where(DownloadItem.id == race_id).with_for_update())).scalar_one()
+        task = asyncio.create_task(c.post("/api/downloads/clear", json={"scope": "failed"}))
+        await asyncio.sleep(0.15)
+        item.status = "queued"
+    r = await task
+    assert r.status_code == 200 and r.json() == {"removed": 1}, r.text
+    assert await item_status(race_id) == "queued"
+    assert await jobs_count(race_id, "download_item") >= 1
+    assert await pending_count(race_id) == 1
+    assert await item_status(other_failed) is None
+    assert await item_status(active) == "queued"

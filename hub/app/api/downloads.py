@@ -323,8 +323,11 @@ async def list_items(
     return [item_out(r, playlist_id=playlists[r.id]) for r in rows]
 
 
-async def _own_item(s: AsyncSession, user: User, item_id: int) -> DownloadItem:
-    item = await s.get(DownloadItem, item_id)
+async def _own_item(s: AsyncSession, user: User, item_id: int, *, for_update: bool = False) -> DownloadItem:
+    stmt = select(DownloadItem).where(DownloadItem.id == item_id)
+    if for_update:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    item = (await s.execute(stmt)).scalar_one_or_none()
     if item is None or item.user_id != user.id:
         raise HTTPException(404, "Загрузка не найдена")
     return item
@@ -409,7 +412,7 @@ async def retry(
     user: User = Depends(current_user),
     s: AsyncSession = Depends(get_session, scope="function"),
 ):
-    item = await _own_item(s, user, item_id)
+    item = await _own_item(s, user, item_id, for_update=True)
     if item.status in ("searching", "downloading", "tagging", "importing"):
         raise HTTPException(409, "Загрузка ещё идёт")
     if body.candidate_index is not None:
@@ -441,7 +444,7 @@ async def retry(
 async def cancel(
     item_id: int, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
-    item = await _own_item(s, user, item_id)
+    item = await _own_item(s, user, item_id, for_update=True)
     if item.status != "done":
         item.status = "cancelled"
         from app.favorites import download_failed
@@ -457,38 +460,51 @@ DELETABLE_STATUSES = ("failed", "needs_review", "cancelled")
 UNSUCCESSFUL_STATUSES = ("failed", "needs_review")
 
 
-async def _delete_items(s: AsyncSession, user_id: int, item_ids: list[int]) -> int:
-    """Delete a user's download queue records with their pending playlist adds and download jobs."""
+async def _delete_items(s: AsyncSession, user_id: int, item_ids: list[int]) -> list[int]:
+    """Delete a user's download queue records with their jobs and pending playlist adds.
+
+    The item rows are deleted first and the returned ids drive the cleanup, so a job or playlist link of an item
+    that was not actually deleted (wrong owner / already gone) is never touched."""
     if not item_ids:
-        return 0
-    await s.execute(
-        delete(Job).where(
-            Job.kind == "download_item",
-            cast(Job.payload_json["item_id"].astext, Integer).in_(item_ids),
-        )
-    )
-    # The FK cascades too; deleting explicitly keeps the result independent of the database's FK settings.
-    await s.execute(delete(PendingPlaylistAdd).where(PendingPlaylistAdd.download_item_id.in_(item_ids)))
+        return []
     res = await s.execute(
         delete(DownloadItem)
         .where(DownloadItem.id.in_(item_ids), DownloadItem.user_id == user_id)
         .returning(DownloadItem.id)
     )
-    return len(res.all())
+    deleted = list(res.scalars().all())
+    if not deleted:
+        return []
+    await s.execute(
+        delete(Job).where(
+            Job.kind == "download_item",
+            cast(Job.payload_json["item_id"].astext, Integer).in_(deleted),
+        )
+    )
+    # The FK cascades too; deleting explicitly keeps the result independent of the database's FK settings.
+    await s.execute(delete(PendingPlaylistAdd).where(PendingPlaylistAdd.download_item_id.in_(deleted)))
+    return deleted
 
 
 @router.delete("/items/{item_id}")
 async def delete_item(
     item_id: int, user: User = Depends(current_user), s: AsyncSession = Depends(get_session, scope="function")
 ):
-    item = await _own_item(s, user, item_id)
+    item = await _own_item(s, user, item_id, for_update=True)
     if item.status in ACTIVE_STATUSES:
         raise HTTPException(409, "Нельзя удалить активную загрузку")
     if item.status == "done":
         raise HTTPException(409, "Нельзя удалить успешную загрузку")
     if item.status not in DELETABLE_STATUSES:
         raise HTTPException(409, "Эту загрузку нельзя удалить")
-    await _delete_items(s, user.id, [item.id])
+    deleted = await _delete_items(s, user.id, [item.id])
+    if not deleted:
+        current = await s.get(DownloadItem, item_id, populate_existing=True)
+        if current is None:
+            raise HTTPException(404, "Загрузка не найдена")
+        if current.status in ACTIVE_STATUSES:
+            raise HTTPException(409, "Нельзя удалить активную загрузку")
+        raise HTTPException(409, "Эту загрузку нельзя удалить")
     return {"ok": True}
 
 
@@ -503,15 +519,15 @@ async def clear(
         ids = list(
             (
                 await s.execute(
-                    select(DownloadItem.id).where(
-                        DownloadItem.user_id == user.id, DownloadItem.status.in_(UNSUCCESSFUL_STATUSES)
-                    )
+                    select(DownloadItem.id)
+                    .where(DownloadItem.user_id == user.id, DownloadItem.status.in_(UNSUCCESSFUL_STATUSES))
+                    .with_for_update()
                 )
             )
             .scalars()
             .all()
         )
-        removed = await _delete_items(s, user.id, ids)
+        removed = len(await _delete_items(s, user.id, ids))
     else:
         res = await s.execute(
             delete(DownloadItem)
