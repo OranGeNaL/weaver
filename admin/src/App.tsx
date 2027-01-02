@@ -8,6 +8,7 @@ import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { HistoryPanel } from './pages/HistoryPanel';
 import { LoginPage } from './pages/LoginPage';
 import { OidcPage } from './pages/OidcPage';
+import { StoragePage } from './pages/StoragePage';
 import { UserDetailPage } from './pages/UserDetailPage';
 import { UsersPage } from './pages/UsersPage';
 import { MixDetailPage, WaveDetailPage } from './pages/insights/Recs';
@@ -366,6 +367,9 @@ function AppInner() {
             <a href="#/taste" className={navLinkClass(route.screen === 'taste' || route.screen === 'track')}>
               Веса песен
             </a>
+            <a href="#/storage" className={navLinkClass(route.screen === 'storage')}>
+              Хранилище
+            </a>
             <a href="#/diagnostics" className={navLinkClass(route.screen === 'diagnostics')}>
               Диагностика
             </a>
@@ -423,6 +427,9 @@ function AppInner() {
           ) : null}
           {route.screen === 'mix' ? <MixDetailPage key={route.id} id={route.id} /> : null}
           {route.screen === 'wave' ? <WaveDetailPage key={route.sid} sid={route.sid} /> : null}
+          {route.screen === 'storage' ? (
+            <StoragePage query={route.query} onUnauthorized={() => setMe(null)} />
+          ) : null}
           {route.screen === 'diagnostics' ? <DiagnosticsPage onUnauthorized={() => setMe(null)} /> : null}
 
           {isSettings ? (

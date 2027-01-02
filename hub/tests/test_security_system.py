@@ -26,8 +26,22 @@ async def test_security_headers_csp_pwa_and_admin(hub_env):
         r = await c.get("/admin/")
         if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
             assert "Content-Security-Policy" in r.headers
-            assert "img-src 'self' data:" in r.headers["Content-Security-Policy"]
+            csp = r.headers["Content-Security-Policy"]
+            assert "img-src 'self' data:" in csp
+            assert "media-src 'self'" in csp
+            assert "media-src 'none'" not in csp
             assert r.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_admin_csp_allows_only_self_media():
+    from app.http_security import ADMIN_CSP
+
+    assert "media-src 'self';" in ADMIN_CSP
+    assert "media-src 'none'" not in ADMIN_CSP
+    assert "img-src 'self' data:;" in ADMIN_CSP
+    media_directive = next(part.strip() for part in ADMIN_CSP.split(";") if part.strip().startswith("media-src"))
+    assert media_directive == "media-src 'self'"
+    assert "http://" not in ADMIN_CSP and "https://" not in ADMIN_CSP
 
 
 async def test_hsts_when_https(monkeypatch, tmp_path):

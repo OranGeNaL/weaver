@@ -21,6 +21,7 @@ export type Route = { query: URLSearchParams } & (
   | { screen: 'taste' }
   | { screen: 'mix'; id: number }
   | { screen: 'wave'; sid: string }
+  | { screen: 'storage' }
   | { screen: 'diagnostics' }
 );
 
@@ -71,6 +72,7 @@ export function parseHash(raw: string): Route {
     if (segments[0] === 'insights') return { screen: 'insights', query };
     if (segments[0] === 'taste') return { screen: 'taste', query };
     if (segments[0] === 'diagnostics') return { screen: 'diagnostics', query };
+    if (segments[0] === 'storage') return { screen: 'storage', query };
   }
   if (segments.length === 2 && segments[0] === 'mix') {
     const id = Number(segments[1]);

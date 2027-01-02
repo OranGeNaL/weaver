@@ -32,7 +32,7 @@ ADMIN_CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; "
-    "media-src 'none'; "
+    "media-src 'self'; "
     "connect-src 'self'; "
     "font-src 'self'; "
     "object-src 'none'; "

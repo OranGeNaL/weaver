@@ -316,6 +316,140 @@ class AdminOidcProviderHistoryOut(BaseModel):
     comment: str | None = None
 
 
+# --- admin storage -----------------------------------------------------------------------
+
+
+class AdminStorageTrackCountsOut(BaseModel):
+    total: int = 0
+    active: int = 0
+    trash: int = 0
+    missing: int = 0
+
+
+class AdminStorageAlbumCountsOut(BaseModel):
+    total: int = 0
+
+
+class AdminStorageBlobCountsOut(BaseModel):
+    total: int = 0
+    audio: int = 0
+    cover: int = 0
+    bytes: int = 0
+    committed: int = 0
+    pending: int = 0
+    deleted: int = 0
+    orphans: int = 0
+    orphan_bytes: int = 0
+
+
+class AdminStorageUploadCountsOut(BaseModel):
+    pending: int = 0
+    count: int = 0
+    bytes: int = 0
+
+
+class AdminStorageOverviewOut(BaseModel):
+    backend: str
+    available: bool
+    cache_bytes: int = 0
+    cache_max_bytes: int = 0
+    error: str | None = None
+    tracks: AdminStorageTrackCountsOut = Field(default_factory=AdminStorageTrackCountsOut)
+    albums: AdminStorageAlbumCountsOut = Field(default_factory=AdminStorageAlbumCountsOut)
+    blobs: AdminStorageBlobCountsOut = Field(default_factory=AdminStorageBlobCountsOut)
+    uploads: AdminStorageUploadCountsOut = Field(default_factory=AdminStorageUploadCountsOut)
+
+
+class AdminStorageTrackOut(BaseModel):
+    id: int
+    uid: str
+    title: str
+    artist: str
+    album: str | None = None
+    album_id: int | None = None
+    album_uid: str | None = None
+    album_has_cover: bool = False
+    track_no: int | None = None
+    disc_no: int | None = None
+    genre: str | None = None
+    path: str | None = None
+    size: int = 0
+    duration_s: int | None = None
+    codec: str | None = None
+    bitrate_kbps: int | None = None
+    source: str | None = None
+    source_url: str | None = None
+    blob_sha256: str | None = None
+    blob_status: str | None = None
+    blob_size: int | None = None
+    deleted_at: datetime | None = None
+    missing_blob: bool = False
+    locked: bool = False
+    explicit: bool | None = None
+    warnings: list[Any] = []
+    added_by: int | None = None
+
+
+class AdminStorageTracksOut(BaseModel):
+    total: int = 0
+    items: list[AdminStorageTrackOut] = []
+
+
+class AdminStorageAlbumOut(BaseModel):
+    id: int
+    uid: str
+    title: str
+    album_artist: str
+    year: int | None = None
+    genre: str | None = None
+    release_type: str | None = None
+    has_cover: bool = False
+    cover_sha256: str | None = None
+    tracks_active: int = 0
+    tracks_trash: int = 0
+    bytes: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminStorageAlbumsOut(BaseModel):
+    total: int = 0
+    items: list[AdminStorageAlbumOut] = []
+
+
+class AdminStorageBlobOut(BaseModel):
+    sha256: str
+    kind: str
+    status: str
+    size: int = 0
+    content_type: str | None = None
+    created_at: datetime
+    committed_at: datetime | None = None
+    verified_at: datetime | None = None
+    object_key: str
+    tracks_refs: int = 0
+    albums_refs: int = 0
+    orphan: bool = False
+    manifest_key: str | None = None
+
+
+class AdminStorageBlobsOut(BaseModel):
+    total: int = 0
+    items: list[AdminStorageBlobOut] = []
+
+
+class AdminStorageGcOut(BaseModel):
+    ok: bool = True
+    objects: int = 0
+    rows: int = 0
+    keys: int = 0
+
+
+class AdminStoragePurgeOut(BaseModel):
+    ok: bool = True
+    purged: int = 0
+
+
 # --- library -----------------------------------------------------------------------------
 
 

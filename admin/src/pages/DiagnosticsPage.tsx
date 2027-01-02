@@ -44,6 +44,9 @@ export function DiagnosticsPage({ onUnauthorized }: Props) {
   const [systemHealth, setSystemHealth] = useState<SystemHealthOut>();
   const [systemError, setSystemError] = useState<string>();
   const [systemBusy, setSystemBusy] = useState(false);
+  const [mixBusy, setMixBusy] = useState(false);
+  const [mixError, setMixError] = useState<string>();
+  const [mixNotice, setMixNotice] = useState<string>();
   const [checkedAt, setCheckedAt] = useState<string>();
 
   const handleError = useCallback(
@@ -112,6 +115,32 @@ export function DiagnosticsPage({ onUnauthorized }: Props) {
     }
   };
 
+  const rebuildMix = async () => {
+    if (mixBusy) return;
+    if (
+      !window.confirm(
+        'Пересобрать микс дня сейчас? Текущий микс будет заменён, когда новая сборка будет готова.',
+      )
+    ) {
+      return;
+    }
+    setMixBusy(true);
+    setMixError(undefined);
+    setMixNotice(undefined);
+    try {
+      const result = await api.rebuildMix();
+      setMixNotice(
+        result.queued
+          ? 'Микс дня поставлен в очередь на пересборку.'
+          : 'Сборка микса дня уже идёт или пересборка не требуется.',
+      );
+    } catch (err) {
+      setMixError(handleError(err));
+    } finally {
+      setMixBusy(false);
+    }
+  };
+
   const storage = healthz?.storage ?? systemHealth?.storage ?? {};
   const storageRows: Array<[string, unknown]> = [
     ['Бэкенд хранилища', storage.backend],
@@ -161,6 +190,31 @@ export function DiagnosticsPage({ onUnauthorized }: Props) {
             <div className="flex justify-between gap-3"><dt className="text-muted">Совпадений в пробном поиске</dt><dd>{soulseek.search_matches == null ? '—' : fmtNum(soulseek.search_matches)}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-muted">Ошибка поиска</dt><dd>{soulseek.search_error ? 'да' : 'нет'}</dd></div>
           </dl>
+        ) : null}
+      </section>
+
+      <section className="rounded-xl border border-line bg-surface p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">Микс дня</h2>
+            <p className="mt-1 text-sm text-muted">
+              Пересобрать персональный микс дня администратора сейчас (отладочная операция). Новая сборка заменит
+              текущий микс, когда будет готова.
+            </p>
+          </div>
+          <Button small variant="primary" busy={mixBusy} onClick={() => void rebuildMix()}>
+            Пересобрать микс дня
+          </Button>
+        </div>
+        {mixError ? (
+          <div className="mt-3">
+            <Banner kind="error">{mixError}</Banner>
+          </div>
+        ) : null}
+        {mixNotice ? (
+          <div className="mt-3">
+            <Banner kind="notice">{mixNotice}</Banner>
+          </div>
         ) : null}
       </section>
 

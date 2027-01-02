@@ -95,8 +95,13 @@ export async function request<T>(method: string, path: string, options: RequestO
   const headers: Record<string, string> = { Accept: 'application/json' };
   let body: BodyInit | undefined;
   if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(options.body);
+    if (options.body instanceof FormData) {
+      // the browser sets the multipart boundary itself
+      body = options.body;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(options.body);
+    }
   }
   const response = await fetch(path, { method, headers, body, credentials: 'include', cache: 'no-store', signal: options.signal });
   if (response.status === 401 && !options.retried && !NO_REFRESH.some((prefix) => path.startsWith(prefix))) {
@@ -174,6 +179,7 @@ export const api = {
       : request<SoulseekStatusOut>('GET', '/api/system/soulseek', { signal }),
   health: () => request<SystemHealthOut>('GET', '/api/system/health'),
   healthz: () => request<HealthzOut>('GET', '/healthz'),
+  rebuildMix: () => request<{ queued: boolean }>('POST', '/api/mixes/rebuild', { body: {} }),
 };
 
 export function errorMessage(error: unknown): string {

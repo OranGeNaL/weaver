@@ -324,6 +324,7 @@ def create_app() -> FastAPI:
         admin,
         admin_oidc,
         admin_settings,
+        admin_storage,
         auth,
         catalog,
         downloads,
@@ -383,7 +384,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
         """Admin settings errors stay Russian `{"detail": "<строка>"}`; other endpoints keep their format."""
-        if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc")):
+        if request.url.path.startswith(("/api/admin/settings", "/api/admin/oidc", "/api/admin/storage")):
             return JSONResponse(status_code=422, content={"detail": "Неверные данные запроса"})
         if request.url.path.startswith("/api/assistant/"):
             for err in exc.errors():
@@ -415,6 +416,7 @@ def create_app() -> FastAPI:
         admin.router,
         admin_settings.router,
         admin_oidc.router,
+        admin_storage.router,
         insights.router,
     ):
         app.include_router(r)
