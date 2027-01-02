@@ -20,7 +20,7 @@ import {
   useListen,
   type ListenTrack,
 } from '../lib/listen';
-import { Link, enc, goBack } from '../lib/router';
+import { Link, enc, goBackHistory } from '../lib/router';
 import { addRec, hideRec } from '../lib/smartShuffle';
 import { canWave, seedKey, startWave, trackSeed, useWave } from '../lib/wave';
 
@@ -51,7 +51,7 @@ export function PlayerPage() {
     return (
       <div className="pt-safe">
         <div className="flex min-h-14 items-center px-2">
-          <IconButton icon="down" label="Свернуть" onClick={() => goBack('/home')} />
+          <IconButton icon="down" label="Свернуть" onClick={() => goBackHistory('/home')} />
         </div>
         <Empty icon="note" title="Сейчас ничего не играет" text="Выберите трек, альбом или «Мою волну»." />
       </div>
@@ -79,7 +79,7 @@ export function PlayerPage() {
   return (
     <div className="pt-safe mx-auto flex min-h-dvh max-w-2xl flex-col">
       <div className="flex min-h-14 items-center gap-1 px-2">
-        <IconButton icon="down" label="Свернуть" onClick={() => goBack('/home')} />
+        <IconButton icon="down" label="Свернуть" onClick={() => goBackHistory('/home')} />
         <div className="min-w-0 flex-1 text-center text-xs uppercase tracking-wide text-muted">{contextLabel(context)}</div>
         <TrackMenuButton track={{ ...track, uid: track.uid ?? info?.uid ?? null }} inPlayer />
       </div>

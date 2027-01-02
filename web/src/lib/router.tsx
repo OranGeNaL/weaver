@@ -36,18 +36,61 @@ export function useRoute(): Route {
   return useMemo(() => parseHash(hash), [hash]);
 }
 
-// history.state.idx counts in-app entries so "back" never leaves the app.
+// history.state is additive: `idx` counts in-app entries, `from`/`fromSection` remember the previous
+// in-app entry and its section so the section "back" button never walks into another section.
+export interface NavState {
+  idx?: number;
+  /** Full hash route of the previous in-app entry, e.g. "/search?q=x". */
+  from?: string;
+  /** Section of the previous in-app entry, see `sectionOf`. */
+  fromSection?: string;
+}
+
+const state = (): NavState | null => window.history.state as NavState | null;
+
 const idx = (): number => {
-  const st = window.history.state as { idx?: number } | null;
+  const st = state();
   return typeof st?.idx === 'number' ? st.idx : 0;
 };
 
+/** Section of a route path (query ignored); unknown paths get their own "other" section. */
+export function sectionOf(path: string): string {
+  const p = path.split('?')[0] || '/';
+  if (p === '/search' || p === '/taste' || p === '/artist' || p.startsWith('/artist/') || p === '/album' || p.startsWith('/album/') || p === '/mix' || p.startsWith('/mix/')) return 'catalog';
+  if (p === '/downloads' || p.startsWith('/downloads/')) return 'downloads';
+  if (p === '/library' || p.startsWith('/library/') || p === '/liked' || p === '/artists' || p.startsWith('/artists/') || p === '/lib' || p.startsWith('/lib/') || p === '/playlists' || p === '/playlist' || p.startsWith('/playlist/')) return 'library';
+  if (p === '/assistant' || p.startsWith('/assistant/')) return 'assistant';
+  if (p === '/admin' || p.startsWith('/admin/')) return 'admin';
+  if (p === '/import' || p.startsWith('/import/')) return 'import';
+  if (p === '/upload' || p.startsWith('/upload/')) return 'upload';
+  if (p === '/more' || p === '/password') return 'more';
+  if (p === '/share' || p.startsWith('/share/')) return 'share';
+  if (p === '/home') return 'home';
+  if (p === '/player') return 'player';
+  return 'other';
+}
+
+/** Whether the section "back" button may use browser history: the previous in-app entry must exist and be in the same section. */
+export function shouldHistoryBack(currentFull: string, st: NavState | null): boolean {
+  if (typeof st?.idx !== 'number' || st.idx <= 0) return false;
+  if (typeof st.from !== 'string' || !st.from) return false;
+  const currentSection = sectionOf(parseHash(currentFull).path);
+  const prevSection = typeof st.fromSection === 'string' && st.fromSection ? st.fromSection : sectionOf(parseHash(st.from).path);
+  return prevSection === currentSection;
+}
+
 export function navigate(to: string, opts: { replace?: boolean } = {}) {
   const target = '#' + to;
+  const st = state();
   if (opts.replace) {
-    window.history.replaceState({ idx: idx() }, '', target);
+    // A replace (query sync, redirect) stays on the same entry and keeps its origin.
+    const next: NavState = { idx: idx() };
+    if (typeof st?.from === 'string') next.from = st.from;
+    if (typeof st?.fromSection === 'string') next.fromSection = st.fromSection;
+    window.history.replaceState(next, '', target);
   } else if (window.location.hash !== target) {
-    window.history.pushState({ idx: idx() + 1 }, '', target);
+    const current = parseHash(getHash());
+    window.history.pushState({ idx: idx() + 1, from: current.full, fromSection: sectionOf(current.path) }, '', target);
   } else {
     return;
   }
@@ -55,8 +98,15 @@ export function navigate(to: string, opts: { replace?: boolean } = {}) {
   window.scrollTo(0, 0);
 }
 
-/** Go back if we have in-app history, otherwise to `fallback`. */
+/** Section back: history only within the current section, otherwise the parent `fallback` of this section. */
 export function goBack(fallback: string) {
+  const current = parseHash(getHash());
+  if (shouldHistoryBack(current.full, state())) window.history.back();
+  else navigate(fallback, { replace: true });
+}
+
+/** Browser history back regardless of section (player "collapse"), otherwise `fallback`. */
+export function goBackHistory(fallback: string) {
   if (idx() > 0) window.history.back();
   else navigate(fallback, { replace: true });
 }
