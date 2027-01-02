@@ -20,7 +20,7 @@
 - [x] 4.1 `cd hub && uv run pyright` (0 ошибок), `uv run ruff check`, `uv run ruff format --check`.
 - [x] 4.2 `cd web && npm run typecheck && npm run build && npm run test` (web-код не менялся).
 - [x] 4.3 `cd hub && TEST_DATABASE_URL=postgresql+asyncpg://hub:hub@localhost:5433/hub_test_dur uv run pytest -q -n 4` и `openspec validate manual-duration-warning --strict`; зафиксировать baseline/skip без ffmpeg и отдельно отметить ffmpeg-зависимые тесты для проверки координатором.
-- [ ] 4.4 Финальная валидация советниками `council-validate` по change и меморандум — выполняет координатор (не воркер).
+- [x] 4.4 Финальная валидация советниками `council-validate` по change и меморандум — выполняет координатор (не воркер).
 
 ## Меморандум council-validate
 
