@@ -22,18 +22,25 @@
 
 ## Decisions
 
-### 1. Признак `chosen` как граница послабления
+### 1. Флаг `manual_choice` и `chosen` как граница послабления
 
-Послабление привязано не к провайдеру и не к типу ссылки, а к факту явного пользовательского выбора: `item.chosen_candidate_json` заполнен пользователем (прямая ссылка `RetryIn.url`, `candidate_index`, выбранный в поиске `candidate`/`candidate_token`/`file:`-ref). Это единая точка правды: `handle_download_item` уже разделяет `if chosen:` (ручной путь) и автоматический перебор, а `try_candidates` получает явный параметр `allow_duration_mismatch: bool = False`.
+Послабление привязано не к провайдеру и не к типу ссылки, а к факту явного пользовательского выбора. Сам по себе непустой `item.chosen_candidate_json` не является достаточным признаком: `try_candidates` сохраняет `chosen_candidate_json` последнего автоматического кандидата при каждой попытке (падение, `needs_review`), поэтому после сбоя/перезапуска job или восстановления после падения воркера поле остаётся заполненным без участия пользователя. Поэтому явный выбор дополнительно отмечается флагом `manual_choice` в `query_json`:
+
+- `POST /api/downloads/items/{id}/retry` с `candidate_index` или `url` выставляет `query_json["manual_choice"] = True`; `retry {}` сбрасывает выбор (`chosen_candidate_json = None`) и ставит `manual_choice = False`.
+- `create_items` выставляет `query_json["manual_choice"] = True`, если в запросе передан выбранный кандидат (`candidate`/`candidate_token`/`file:`-ref); при автоматическом подборе (`cand is None`) флаг не выставляется.
+- `manual_choice` входит в `USER_FLAGS`, чтобы последующие обновления `query_json` из job не теряли флаг.
+
+`handle_download_item` вычисляет `manual_choice = bool(qj.get("manual_choice")) and chosen is not None` и в ветке `if chosen:` передаёт `allow_duration_mismatch=manual_choice` (а не безусловно `True`). Таким образом, сам resume-путь с сохранённым `chosen` может продолжить попытку, но без флага остаётся строгим по длительности. Автоматические вызовы `try_candidates` (Soulseek, `listened_candidate`, провайдеры, reuploads, held) используют дефолт `False`.
 
 Почему не другие признаки:
 - «Источник = ytdlp/YouTube» — неверно: автоматический подбор тоже качает с YouTube, и там несовпадение должно отклоняться.
-- «Пользователь нажал retry» — неверно: `retry {}` без выбора (`chosen=None`) запускает автоматический подбор и должен оставаться строгим; кроме того, автоматический путь может выставить `chosen_candidate_json` последней неудачной попытки, поэтому наличие поля само по себе отражает выбор только тогда, когда его записал API retry/create_batch.
+- «Пользователь нажал retry» — неверно: `retry {}` без выбора (`chosen=None`) запускает автоматический подбор и должен оставаться строгим.
+- «Непустой `chosen_candidate_json`» — неверно: автоматический путь сохраняет туда последнего кандидата при попытке/падении/`needs_review`, и повторный запуск job (retry очереди, восстановление после падения воркера) видел бы непустой `chosen` и обходил строгий режим.
 - «Любой `retry`/`needs_review`» — слишком широко: не даёт отличить повтор автоматического поиска от выбора конкретного файла.
 
 Границы:
-- Ветка `if chosen:` в `handle_download_item` вызывает `try_candidates(..., allow_duration_mismatch=True)`. Все автоматические вызовы `try_candidates` (Soulseek, `listened_candidate`, провайдеры, reuploads, held) используют дефолт `False`.
-- В `retry` без `candidate_index`/`url` поле `chosen_candidate_json` принудительно очищается (`None`) — строгий режим.
+- Ветка `if chosen:` в `handle_download_item` вызывает `try_candidates(..., allow_duration_mismatch=manual_choice)`: послабление только при `manual_choice=True`. Повторный запуск/восстановление job с автоматически сохранённым кандидатом (без `manual_choice`) остаётся строгим.
+- В `retry` без `candidate_index`/`url` поле `chosen_candidate_json` принудительно очищается (`None`), а `manual_choice` сбрасывается в `False` — строгий режим.
 - `postcheck` получает `allow_duration_mismatch: bool = False`; при `True` и несовпадении длительности не делает ранний `return`, а добавляет предупреждение в `warnings` и продолжает проверку тишины. `probe`/`ProbeError` и `duration <= 0` проверяются до этого и всегда возвращают `ok=False`. При `False` поведение и текст `reason` не меняются.
 
 ### 2. Формат предупреждения и поток данных
@@ -59,6 +66,6 @@
 ### 6. Тесты и откат
 
 - `hub/tests/test_probe.py`: дефолтный `postcheck` при mismatch остаётся `ok=False`; `allow_duration_mismatch=True` на `gap.flac` с ожидаемой 20 с даёт `ok=True`, `reason=None`, предупреждение про длительность/допуск/«сохранён по вашему выбору» и предупреждение о тишине; битый файл с `allow=True` по-прежнему `ok=False`.
-- `hub/tests/test_flow.py`: fake `ytdlp` с файлом 4 с при ожидаемой длительности каталога 20 с: `retry` с YouTube `url` → `done`, `uid` есть, `warnings` содержит предупреждение о длительности и оно есть у `Track`; автоматический подбор с кандидатом `duration_s=None` (проходит ranking) → `needs_review` с ошибкой про длительность; затем `retry` с `candidate_index: 0` → `done` + предупреждение.
+- `hub/tests/test_flow.py`: fake `ytdlp` с файлом 4 с при ожидаемой длительности каталога 20 с: `retry` с YouTube `url` → `done`, `uid` есть, `warnings` содержит предупреждение о длительности и оно есть у `Track`; автоматический подбор с кандидатом `duration_s=None` (проходит ranking) → `needs_review` с ошибкой про длительность; затем `retry` с `candidate_index: 0` → `done` + предупреждение. Отдельный регрессионный тест: после автоматического `needs_review` элемент возвращается в `queued` (сохранённый автоматический `chosen`, `manual_choice` отсутствует) и job `download_item` запускается заново → снова `needs_review` с ошибкой про длительность и `uid is None` (строгий режим не обходится); после ручного `retry {"candidate_index": 0}` `manual_choice` в `query_json` равен `True` и элемент становится `done` с предупреждением, а `retry {}` сбрасывает `manual_choice`.
 - Гейты: `cd hub && uv run pyright`, `uv run ruff check`, `uv run ruff format --check`; `cd web && npm run typecheck && npm run build && npm run test`; `cd hub && TEST_DATABASE_URL=postgresql+asyncpg://hub:hub@localhost:5433/hub_test_dur uv run pytest -q -n 4`; `openspec validate manual-duration-warning --strict`. Тесты `test_probe`/`test_flow` с ffmpeg пропускаются без ffmpeg, но проверяются в окружении с ffmpeg.
 - Откат: вернуть в ветке `chosen` вызов `try_candidates` без `allow_duration_mismatch=True` (дефолт `False`) и убрать ветку `allow_duration_mismatch` в `postcheck`; данные/схема не затрагиваются, миграций для отката нет.

@@ -54,6 +54,7 @@ log = logging.getLogger(__name__)
 TERMINAL = ("done", "failed", "cancelled", "needs_review")
 FAILED = ("failed", "needs_review")
 USER_FLAGS = (
+    "manual_choice",
     "star",
     "requested",
     "star_event_id",
@@ -290,6 +291,7 @@ async def handle_download_item(job: Job) -> None:
             return
         qj = dict(item.query_json or {})
         chosen = item.chosen_candidate_json
+        manual_choice = bool(qj.get("manual_choice")) and chosen is not None
         force = item.force
         user_id = item.user_id
     q = TrackQuery(**qj["query"])
@@ -372,10 +374,11 @@ async def handle_download_item(job: Job) -> None:
     held: list[Candidate] = []
     try:
         if chosen:
-            # an explicit user choice (direct URL, candidate_index, picked candidate): a duration mismatch is a
-            # warning, not a rejection; automatic selection below stays strict
+            # an explicit user choice (direct URL, candidate_index, picked candidate) carries manual_choice: a
+            # duration mismatch is a warning, not a rejection. A resume/re-run with an automatically saved
+            # chosen candidate (no manual_choice) stays strict.
             ok, last_reason = await try_candidates(
-                item_id, user_id, q, meta, [Candidate(**chosen)], stage, force, allow_duration_mismatch=True
+                item_id, user_id, q, meta, [Candidate(**chosen)], stage, force, allow_duration_mismatch=manual_choice
             )
             if ok:
                 return
@@ -781,6 +784,8 @@ async def create_items(
 ) -> int:
     for i, (q, meta, cand) in enumerate(entries):
         query_json: dict[str, Any] = {"query": q.model_dump(), "meta": meta}
+        if cand is not None:
+            query_json["manual_choice"] = True
         if star:
             query_json["star"] = (
                 True  # ♥: the local journal already holds the decision (`favorites.download_requested`)

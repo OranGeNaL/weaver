@@ -1097,6 +1097,8 @@ async def test_direct_url_duration_mismatch_imports_with_warning(env):
 
 
 async def test_automatic_duration_mismatch_is_strict_and_manual_pick_warns(env):
+    from app.db import session_scope
+    from app.models import DownloadItem
     from app.providers.base import Candidate
 
     c = env["client"]
@@ -1124,12 +1126,90 @@ async def test_automatic_duration_mismatch_is_strict_and_manual_pick_warns(env):
     assert yt.fetched == 1
     assert item["candidates"] and item["candidates"][0]["provider"] == "ytdlp"
 
+    async with session_scope() as s:
+        db_item = await s.get(DownloadItem, item["id"])
+        assert db_item is not None
+        assert db_item.chosen_candidate_json is not None
+        assert not (db_item.query_json or {}).get("manual_choice")
+
     r = await c.post(f"/api/downloads/items/{item['id']}/retry", json={"candidate_index": 0})
     assert r.status_code == 200, r.text
+    async with session_scope() as s:
+        db_item = await s.get(DownloadItem, item["id"])
+        assert db_item is not None and (db_item.query_json or {}).get("manual_choice") is True
     await drain_jobs()
     item = (await c.get(f"/api/downloads/{item['id']}")).json()
     assert item["status"] == "done", item
     assert item["uid"] and item["provider"] == "ytdlp" and yt.fetched == 2
+    assert any("Длительность 0:04" in w and "сохранён по вашему выбору" in w for w in item["warnings"]), item
+
+    r = await c.post(f"/api/downloads/items/{item['id']}/retry", json={})
+    assert r.status_code == 200, r.text
+    async with session_scope() as s:
+        db_item = await s.get(DownloadItem, item["id"])
+        assert db_item is not None
+        assert db_item.chosen_candidate_json is None
+        assert (db_item.query_json or {}).get("manual_choice") is False
+    await drain_jobs()
+
+
+async def test_automatic_resume_with_saved_candidate_stays_strict(env):
+    from app.db import session_scope
+    from app.jobs.queue import enqueue
+    from app.models import DownloadItem
+    from app.providers.base import Candidate
+
+    c = env["client"]
+    mismatched_catalog(env)
+
+    def ytdlp_found(q):
+        return [
+            Candidate(
+                provider="ytdlp",
+                provider_id="abcdefghijk",
+                artist=q.artist,
+                title=q.title,
+                duration_s=None,  # unknown duration passes ranking, then postcheck sees the real 4 s file
+                bitrate_kbps=128,
+                page_url="https://www.youtube.com/watch?v=abcdefghijk",
+                download_url="https://yt.test/get/1",
+                upload_date=date(2019, 5, 1),
+            )
+        ]
+
+    yt = add_ytdlp(env, ytdlp_found)
+    item = await download_one(c, {"artist": "Кино", "title": "Группа крови"})
+    assert item["status"] == "needs_review", item
+    assert yt.fetched == 1
+
+    # Simulate a queue retry / recovery after a worker crash: the automatic candidate stays saved, no manual flag.
+    async with session_scope() as s:
+        db_item = await s.get(DownloadItem, item["id"])
+        assert db_item is not None and db_item.chosen_candidate_json is not None
+        assert not (db_item.query_json or {}).get("manual_choice")
+        db_item.status = "queued"
+        db_item.error = None
+        db_item.progress = 0
+        await enqueue(s, "download_item", {"item_id": db_item.id})
+    await drain_jobs()
+
+    item = (await c.get(f"/api/downloads/{item['id']}")).json()
+    assert item["status"] == "needs_review", item
+    assert item["uid"] is None
+    assert "Длительность 0:04" in item["error"] and "0:20" in item["error"], item
+    assert not any("сохранён по вашему выбору" in w for w in item["warnings"])
+    assert yt.fetched == 2
+
+    # An explicit user pick still gets the manual flag and imports with a warning.
+    r = await c.post(f"/api/downloads/items/{item['id']}/retry", json={"candidate_index": 0})
+    assert r.status_code == 200, r.text
+    async with session_scope() as s:
+        db_item = await s.get(DownloadItem, item["id"])
+        assert db_item is not None and (db_item.query_json or {}).get("manual_choice") is True
+    await drain_jobs()
+    item = (await c.get(f"/api/downloads/{item['id']}")).json()
+    assert item["status"] == "done", item
+    assert item["uid"] and yt.fetched == 3
     assert any("Длительность 0:04" in w and "сохранён по вашему выбору" in w for w in item["warnings"]), item
 
 

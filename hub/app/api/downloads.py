@@ -415,11 +415,13 @@ async def retry(
     item = await _own_item(s, user, item_id, for_update=True)
     if item.status in ("searching", "downloading", "tagging", "importing"):
         raise HTTPException(409, "Загрузка ещё идёт")
+    qj = dict(item.query_json or {})
     if body.candidate_index is not None:
         cands = item.candidates_json or []
         if not 0 <= body.candidate_index < len(cands):
             raise HTTPException(400, "Нет такого варианта")
         item.chosen_candidate_json = cands[body.candidate_index]
+        qj["manual_choice"] = True
     elif body.url:
         try:
             await validate_url(body.url)
@@ -427,8 +429,11 @@ async def retry(
             raise HTTPException(400, "Недопустимая ссылка на файл") from e
         q = TrackQuery(**item.query_json["query"])
         item.chosen_candidate_json = (await candidate_from_url(body.url, q)).model_dump(mode="json")
+        qj["manual_choice"] = True
     else:
         item.chosen_candidate_json = None
+        qj["manual_choice"] = False
+    item.query_json = qj
     item.status = "queued"
     item.error = None
     item.progress = 0
