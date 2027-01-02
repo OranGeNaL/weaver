@@ -118,7 +118,7 @@ Hub SHALL принимать загрузку отдельных треков, `
 
 ### Requirement: Жизненный цикл загрузки
 
-Hub SHALL вести загрузку через статусы `queued`, `searching`, `downloading`, `tagging`, `importing`, `done`, `failed`, `needs_review`, `cancelled`. При отсутствии подходящего файла MUST возвращаться `needs_review` с кандидатами для выбора или ссылкой на страницу трека.
+Hub SHALL вести загрузку через статусы `queued`, `searching`, `downloading`, `tagging`, `importing`, `done`, `failed`, `needs_review`, `cancelled`. При отсутствии подходящего файла MUST возвращаться `needs_review` с кандидатами для выбора или ссылкой на страницу трека. Пользователь SHALL иметь возможность удалить неуспешную загрузку (`failed`, `needs_review`, `cancelled`) и очистить все неуспешные (`failed`, `needs_review`) из раздела «Загрузки», не затрагивая библиотеку, трек, импорт и микс.
 
 #### Scenario: Успешная загрузка
 - **WHEN** найден и проверен подходящий файл
@@ -146,8 +146,36 @@ Hub SHALL вести загрузку через статусы `queued`, `searc
 - **AND** временные файлы очищаются в `finally` задачи
 
 #### Scenario: Очистка завершённых
-- **WHEN** пользователь вызывает `POST /api/downloads/clear`
+- **WHEN** пользователь вызывает `POST /api/downloads/clear` без тела или со scope `finished`
 - **THEN** Hub удаляет `done` и `cancelled` элементы, кроме нужных как якоря порядка плейлиста
+- **AND** возвращает `{"removed": N}`
+
+#### Scenario: Удаление отдельной неуспешной загрузки
+- **WHEN** пользователь вызывает `DELETE /api/downloads/items/{item_id}` для своей загрузки в статусе `failed`, `needs_review` или `cancelled`
+- **THEN** Hub удаляет запись загрузки, её `PendingPlaylistAdd` и задачи `download_item` с её `item_id`
+- **AND** возвращает `{"ok": true}`, после чего `GET /api/downloads/{item_id}` отвечает `404`
+- **AND** трек, библиотека, `DownloadBatch`, `ImportItem` и `MixItem` не удаляются; связи импорта и микса с загрузкой обнуляются (`download_item_id = NULL`), их статусы сохраняются
+
+#### Scenario: Запрет удаления активной или успешной загрузки
+- **WHEN** пользователь вызывает `DELETE /api/downloads/items/{item_id}` для загрузки в активном статусе (`queued`, `searching`, `downloading`, `tagging`, `importing`) или в статусе `done`
+- **THEN** Hub возвращает `409` с русским сообщением
+- **AND** запись загрузки и её задачи не меняются
+
+#### Scenario: Чужая или несуществующая загрузка
+- **WHEN** пользователь вызывает `DELETE /api/downloads/items/{item_id}` для несуществующей записи или записи другого пользователя
+- **THEN** Hub возвращает `404` с сообщением «Загрузка не найдена»
+
+#### Scenario: Очистка всех неуспешных
+- **WHEN** пользователь вызывает `POST /api/downloads/clear` с JSON body `{"scope": "failed"}`
+- **THEN** Hub удаляет только свои элементы в статусах `failed` и `needs_review`
+- **AND** не трогает `done`, `cancelled`, активные и чужие загрузки
+- **AND** возвращает `{"removed": N}`, удаляя связанные `PendingPlaylistAdd` и задачи `download_item`
+
+#### Scenario: UI удаления неуспешных
+- **WHEN** в PWA пользователь открывает раздел «Загрузки» или страницу загрузки в статусе `failed`, `needs_review` или `cancelled`
+- **THEN** он видит действие «Удалить» (в списке — корзина рядом с «Повторить», на странице — кнопка «Удалить» с возвратом в список и toast)
+- **AND** при наличии проблем в разделе доступно действие «Очистить неуспешные (N)», вызывающее bulk clear
+- **AND** после успешного удаления элементы исчезают из списка, а контракт `DownloadItemOut` и SSE не меняются
 
 ### Requirement: Выбор источника и порядок провайдеров
 
